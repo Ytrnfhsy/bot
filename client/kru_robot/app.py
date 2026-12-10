@@ -544,8 +544,6 @@ class RobotWindow(QWidget):
         except (TypeError, ValueError):
             used = maximum = 0
         self.panel.set_context(used, maximum)
-        self.robot.ctx_fill = min(1.0, used / maximum) if maximum > 0 else 0.0
-        self.robot.update()
 
     def apply_theme(self) -> None:
         """light / hacker — як вибрано; auto — хакерський вигляд лише поки агент програмує (і трохи після)."""
