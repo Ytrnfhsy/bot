@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import io
 import wave
+import zlib
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -84,7 +85,8 @@ def test_train_end_to_end(cfg, monkeypatch):
     cfg.tts_url = "http://holos"
 
     async def speak(self, text, voice=None, effect=None, speed=None, speaker=None):
-        rng = np.random.default_rng(abs(hash((text, voice, speed))) % 2 ** 32)
+        # стабільне зерно: hash() рядків щоразу інший (PYTHONHASHSEED) — тест «плавав» від запуску до запуску
+        rng = np.random.default_rng(zlib.crc32(repr((text, voice, speed)).encode()))
         t = np.arange(int(24000 * 0.8 / (speed or 1))) / 24000
         if "Чуєш" in text and "Кру" in text and "," in text or text.startswith("Чуєш Кру"):
             a = np.sin(2 * np.pi * (300 + 600 * t) * t)  # «фраза» — висхідний свист
