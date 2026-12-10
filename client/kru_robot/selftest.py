@@ -914,8 +914,7 @@ def run_selftest(app: QApplication, report_path: str) -> int:
     check("hacker_theme", hacker_theme_check)
 
     def context_gauge_check():
-        """Індикатор контексту: з'являється на події context, підказка з числами, смужка на обличчі Кру,
-        біля межі «дихає»; новий чат — ховається; дані з chat_opened відновлюються."""
+        """Індикатор контексту: з'являється на події context, підказка з числами, біля межі «дихає»; новий чат — ховається; дані з chat_opened відновлюються."""
         from .gauge import fill_color
 
         g = win.panel.gauge
@@ -923,17 +922,15 @@ def run_selftest(app: QApplication, report_path: str) -> int:
         win.on_event({"type": "context", "used": 10500, "max": 131072})
         need(g.isVisibleTo(win.panel) and abs(g.fraction - 10500 / 131072) < 1e-6, "індикатор не показався")
         need("10 500 з 131 072" in g.toolTip(), f"підказка: {g.toolTip()[:60]!r}")
-        need(abs(win.robot.ctx_fill - 10500 / 131072) < 1e-6, "смужка на обличчі")
         win.on_event({"type": "context", "used": 120000, "max": 131072})
         need(g._timer.isActive(), "біля межі не анімується")
-        g.grab()
-        win.robot.grab()  # малюється без помилок
+        g.grab()  # малюється без помилок
         show, win.show_panel = win.show_panel, lambda: None  # панель тут ще не показуємо — це далі в тесті
         try:
             win.new_chat()
         finally:
             del win.show_panel
-        need(win.show_panel == show and not g.isVisibleTo(win.panel) and win.robot.ctx_fill == 0, "новий чат не скинув індикатор")
+        need(win.show_panel == show and not g.isVisibleTo(win.panel), "новий чат не скинув індикатор")
         win.on_event({"type": "context", "used": "x", "max": None})  # сміття — не падає
         need(not g.isVisibleTo(win.panel), "сміття показало індикатор")
         return "ok"
