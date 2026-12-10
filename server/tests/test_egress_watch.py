@@ -62,8 +62,9 @@ def test_report_groups_and_flags_unknown():
     assert tg["count"] == 2 and tg["kind"] == "allowed" and tg["first"] < tg["last"]
     assert next(r for r in rows if r["dst"] == "93.184.216.34")["kind"] == "unknown"
     assert next(r for r in rows if r["dst"] == "192.168.1.20")["kind"] == "local"
-    assert next(r for r in rows if r["dst"] == "1.1.1.1")["who"] == "docker: searxng"
-    assert "невідомих: 2" in text  # 93.184.216.34 і 1.1.1.1 (DNS з контейнера — не в типовому списку)
+    sx = next(r for r in rows if r["dst"] == "1.1.1.1")
+    assert sx["who"] == "docker: searxng" and sx["kind"] == "search"  # SearXNG лише опитує рушії пошуку
+    assert "невідомих: 1" in text  # лише 93.184.216.34 від самого Kru
     assert "▶ kru.service" in text and "api.telegram.org" in text and "×2" in text
     empty, _ = ew.build_report([], al, {}, {})
     assert "Записів немає" in empty
@@ -102,3 +103,45 @@ def test_find_cgroups(tmp_path):
         "user.slice/user-1000.slice/user@1000.service/app.slice/kru.service"])
     assert all(isinstance(i, int) for _, i in found)
     assert ew.find_cgroups(1001, "kru", tmp_path) == []
+
+
+MONITOR = """→ Q: sinoptik.ua IN A
+
+← S: success
+← A: sinoptik.ua IN CNAME sinoptik.ua.cdn.cloudflare.net
+← A: sinoptik.ua.cdn.cloudflare.net IN A 188.114.97.0
+← A: sinoptik.ua.cdn.cloudflare.net IN A 188.114.96.0
+→ Q: api.telegram.org IN AAAA
+← S: success
+← A: api.telegram.org IN AAAA 2001:67c:4e8:f004:0:0:0:9
+"""
+
+
+def test_monitor_parser_takes_asked_name():
+    mp = ew.MonitorParser()
+    pairs = [x for line in MONITOR.splitlines() for x in mp.feed(line)]
+    assert pairs == [("188.114.97.0", "sinoptik.ua"), ("188.114.96.0", "sinoptik.ua"),
+                     ("2001:67c:4e8:f004::9", "api.telegram.org")]
+
+
+def test_dns_names_split_shared_cdn_address():
+    """За однією адресою Cloudflare — різні сайти: у звіті кожен окремо, з тим іменем, яке питали перед з'єднанням."""
+    dns = ew.DnsMap()
+    for line in ["2026-12-10T15:27:37+0200 fedora python3[1]: DNS-ANSWER 188.114.97.0 sinoptik.ua",
+                 "2026-12-10T15:40:00+0200 fedora python3[1]: DNS-ANSWER 188.114.97.0 meteo.example",
+                 "сміття DNS-ANSWER не-адреса x"]:
+        dns.feed(line)
+    cf = KRU.replace("149.154.167.220", "188.114.97.0")
+    c1 = ew.parse_line(cf.replace("09:01:02", "15:27:38"))
+    c2 = ew.parse_line(cf.replace("09:01:02", "15:41:00"))
+    assert dns.name_for("188.114.97.0", c1.when) == "sinoptik.ua"
+    assert dns.name_for("188.114.97.0", c2.when) == "meteo.example"
+    assert dns.name_for("188.114.97.0") == "meteo.example" and dns.name_for("8.8.8.8") is None
+    text, rows = ew.build_report([c1, c2], ew.load_allow("/nonexistent"), {}, {}, {}, dns)
+    assert sorted(r["dns_name"] for r in rows) == ["meteo.example", "sinoptik.ua"]
+    assert "sinoptik.ua [188.114.97.0]" in text
+    # відомий рушій за ім'ям із DNS — ✅
+    dns.feed("2026-12-10T15:42:00+0200 h p: DNS-ANSWER 142.250.120.102 www.google.com")
+    g = ew.parse_line(cf.replace("188.114.97.0", "142.250.120.102").replace("09:01:02", "15:42:01"))
+    _, rows = ew.build_report([g], ew.load_allow("/nonexistent"), {}, {}, {}, dns)
+    assert rows[0]["kind"] == "allowed" and rows[0]["why"] == "рушій пошуку"
