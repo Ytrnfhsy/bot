@@ -355,3 +355,19 @@ async def test_code_tool_args_stream_live():
     deltas = [g[1] for g in got if g[0] == "tool"]
     assert [d["name"] for d in deltas] == ["write_file", "write_file"]
     assert "".join(d["delta"] for d in deltas) == '{"path": "a.py", "content": "print(1)\\n"}'
+
+
+async def test_context_fill_reported(cfg):
+    """Після кожного кроку — скільки контексту зайнято (кеш + прочитано + написано) і скільки всього."""
+    from kru_agent.llm import ChatResult
+
+    class CtxLLM(FakeLLM):
+        async def context_size(self):
+            return 131072
+
+    step = ChatResult(content="Готово", stats={"timings": {"cache_n": 9000, "prompt_n": 1200, "predicted_n": 300}})
+    agent = Agent(cfg, llm=CtxLLM([step]))
+    rec = Recorder()
+    await agent.run("s", "привіт", rec.emit, rec.confirm)
+    assert {"type": "context", "used": 10500, "max": 131072} in rec.events
+    assert agent.open_chat("s")["context"] == {"used": 10500, "max": 131072}

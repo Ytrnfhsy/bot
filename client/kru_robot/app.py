@@ -538,6 +538,15 @@ class RobotWindow(QWidget):
             self.conn.configure(s.server_url, s.token)
 
     # ---------------- дії користувача ----------------
+    def _set_context(self, used, maximum) -> None:
+        try:
+            used, maximum = int(used or 0), int(maximum or 0)
+        except (TypeError, ValueError):
+            used = maximum = 0
+        self.panel.set_context(used, maximum)
+        self.robot.ctx_fill = min(1.0, used / maximum) if maximum > 0 else 0.0
+        self.robot.update()
+
     def apply_theme(self) -> None:
         """light / hacker — як вибрано; auto — хакерський вигляд лише поки агент програмує (і трохи після)."""
         theme = self.settings.theme
@@ -1144,6 +1153,7 @@ class RobotWindow(QWidget):
         had_messages = bool(self.panel.entries)
         self._switch_chat(new_session_id(), "")
         self.panel.clear()
+        self._set_context(0, 0)
         self.panel.set_plan([])
         if self.panel.history_shown:
             self.panel.show_chat()
@@ -1320,6 +1330,8 @@ class RobotWindow(QWidget):
                 else:
                     self.panel.add_entry(item["role"], item["text"])
             self.panel.set_plan(ev.get("plan", []))
+            ctx = ev.get("context") or {}
+            self._set_context(ctx.get("used", 0), ctx.get("max", 0))
             if ev.get("running"):  # задача в цьому чаті ще йде (наприклад, після розриву зв'язку)
                 self.busy = True
                 self.panel.set_busy(True)
@@ -1510,6 +1522,8 @@ class RobotWindow(QWidget):
                 if self._last_stats:
                     self.panel.set_activity(self._last_stats)
                     self._last_stats = ""
+        elif t == "context":  # скільки «пам'яті розмови» моделі вже зайнято
+            self._set_context(ev.get("used", 0), ev.get("max", 0))
         elif t == "plan":
             self.panel.set_plan(ev.get("steps", []))
         elif t == "progress":

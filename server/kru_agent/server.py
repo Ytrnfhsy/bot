@@ -50,7 +50,9 @@
   {"type": "file", "path", "name", "size"}  — агент передав файл (send_file): у чаті — кнопка завантаження
   {"type": "file_data", "id", "path", "name", "size", "data": "<base64>"} | {"type": "file_error", "id", "path", "message"}
   {"type": "chat_renamed", "id", "title"} | {"type": "chat_list", "chats": [{id, title, count, created_at, updated_at}]}
-  {"type": "chat_opened", "id", "title", "transcript": [{role, text, file?: {path, name}}], "plan": [...], "running": bool}
+  {"type": "chat_opened", "id", "title", "transcript": [{role, text, file?: {path, name}}], "plan": [...], "running": bool,
+   "context"?: {"used", "max"}}
+  {"type": "context", "used", "max"}  — скільки токенів контексту моделі зайняла розмова після кроку (індикатор)
       running — у цьому чаті ще виконується задача (наприклад, після розриву з'єднання): далі прийдуть її події
   {"type": "chat_export", "title", "markdown"}
   {"type": "chat_search", "query", "chats": [{id, title, count, created_at, updated_at, snippet}]}
