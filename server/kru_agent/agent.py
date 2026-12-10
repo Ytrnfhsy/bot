@@ -285,6 +285,8 @@ class Agent:
         self.vision_reason = ""  # чому зору немає (для користувача)
         # ще не перевіряли (не 0: time.monotonic() — час від увімкнення машини, одразу після старту він < 30 с)
         self._vision_checked = float("-inf")
+        self._ctx_size: int | None = None  # розмір контексту моделі (з /props llama-server), питаємо раз
+        self._ctx_by_session: dict[str, tuple[int, int]] = {}  # чат → (зайнято, всього) після останнього кроку
         self._session_locks: dict[str, asyncio.Lock] = {}
         self.voice = Voice(config)
 
@@ -819,6 +821,29 @@ class Agent:
                  st["steps"], seconds, first, "так" if think else "ні", thinking,
                  t.get("prompt_n", "?"), round(float(t.get("predicted_per_second") or 0), 1) or "?")
 
+    async def _report_context(self, turn: Turn, result: ChatResult, emit: EmitFunc) -> None:
+        """Скільки контексту моделі зайняла ця розмова (промпт + відповідь кроку) → робот малює індикатор."""
+        st = result.stats or {}
+        t = st.get("timings") or {}
+        if t.get("prompt_n") is not None:  # llama-server: з кешу + прочитано заново + написано
+            used = int(t.get("cache_n") or 0) + int(t["prompt_n"]) + int(t.get("predicted_n") or 0)
+        elif st.get("prompt_tokens") is not None:  # OpenAI-сумісний usage
+            used = int(st["prompt_tokens"]) + int(st.get("completion_tokens") or 0)
+        else:  # Ollama
+            used = int(st.get("prompt_eval_count") or 0) + int(st.get("eval_count") or 0)
+        if used <= 0:
+            return
+        if self._ctx_size is None:
+            probe = getattr(self.llm, "context_size", None)
+            try:
+                self._ctx_size = (await probe() if probe else None) or 0
+            except Exception:  # noqa: BLE001 — індикатор не має ламати задачу
+                self._ctx_size = 0
+        if not self._ctx_size:
+            return
+        self._ctx_by_session[f"{turn.ctx.owner}:{turn.session_id}"] = (used, self._ctx_size)
+        await emit({"type": "context", "used": used, "max": self._ctx_size})
+
     async def _call_llm(self, turn: Turn, emit: EmitFunc) -> ChatResult:
         ctx = turn.ctx
         think = self._think_now(turn)
@@ -851,6 +876,8 @@ class Agent:
                     think=think,
                 )
                 self._step_stats(turn, result, think, time.monotonic() - started, first[0])
+                if not turn.subagent:
+                    await self._report_context(turn, result, emit)
                 return result
             except VisionNotSupported:
                 if not self.vision:
@@ -986,8 +1013,11 @@ class Agent:
         chat = self.storage.load_chat(session_id, owner)
         if chat is None:
             raise ValueError("Чат не знайдено — можливо, його видалили")
-        return {"id": chat["id"], "title": chat["title"], "transcript": transcript(chat["messages"]),
+        view = {"id": chat["id"], "title": chat["title"], "transcript": transcript(chat["messages"]),
                 "plan": self.storage.load_plan(session_id, owner)}
+        if used := self._ctx_by_session.get(f"{owner}:{session_id}"):
+            view["context"] = {"used": used[0], "max": used[1]}
+        return view
 
     def rename_chat(self, session_id: str, title: str, owner: str = OWNER) -> dict[str, Any]:
         title = " ".join(str(title or "").split())[:120]

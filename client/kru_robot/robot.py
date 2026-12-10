@@ -123,6 +123,7 @@ class RobotWidget(QWidget):
         self.hacker = False  # хакерська тема: чорний корпус і «дощ» символів
         self._dark = 0.0  # 0 — світлий, 1 — чорний: перетворення плавне, з «глітчем» посередині
         self.coding = False  # агент саме пише код — «дощ» густий і швидкий
+        self.ctx_fill = 0.0  # заповнення контексту моделі 0..1 — тонка смужка внизу екрана-обличчя
         self._rain: list[list] = []  # колонки: [x, y голови, швидкість, символи]
         # одиночний клік чекає, чи не буде другого (тоді це подвійний — не відкривати панель)
         self._click_timer = QTimer(self, singleShot=True, interval=280)
@@ -538,8 +539,26 @@ class RobotWidget(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(255, 255, 255, 22))
         p.drawRoundedRect(QRectF(58, 56, 50, 10), 5, 5)
+        self._draw_ctx_bar(p, t)
 
         self._draw_face(p, c, t, st)
+
+    def _draw_ctx_bar(self, p: QPainter, t: float) -> None:
+        """«Пам'ять розмови» внизу екрана: зелена → жовта → червона; біля межі — пульсує."""
+        k = max(0.0, min(1.0, self.ctx_fill))
+        if k <= 0:
+            return
+        from .gauge import FULL_AT, fill_color
+
+        track = QRectF(66, 106, 68, 3)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 28))
+        p.drawRoundedRect(track, 1.5, 1.5)
+        col = fill_color(k)
+        if k >= FULL_AT:
+            col.setAlphaF(0.55 + 0.45 * (0.5 + 0.5 * math.sin(t * 6)))
+        p.setBrush(col)
+        p.drawRoundedRect(QRectF(track.x(), track.y(), track.width() * k, track.height()), 1.5, 1.5)
 
     def _draw_face(self, p: QPainter, c: QColor, t: float, st: str) -> None:
         gx, gy = self._gaze.x() * 7, self._gaze.y() * 5

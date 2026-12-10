@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .gauge import ContextGauge
 from .menuicons import menu_icon
 
 STYLE = """
@@ -346,6 +347,8 @@ class ChatPanel(QWidget):
         self.status = QLabel("● не підключено", objectName="status")
         self.status.setWordWrap(True)
         head.addWidget(self.status, 1)
+        self.gauge = ContextGauge()  # заповнення контексту моделі (з'являється після першого кроку)
+        head.addWidget(self.gauge, 0, Qt.AlignmentFlag.AlignVCenter)
         self.btn_new = QPushButton(objectName="flat", toolTip="Новий чат (Ctrl+N) — поточний уже збережено")
         self.btn_new.clicked.connect(self.new_chat_requested)
         self.btn_chats = QPushButton(objectName="flat", toolTip="Усі чати")
@@ -664,6 +667,13 @@ class ChatPanel(QWidget):
         p.setPen(QPen(HACKER_BORDER if hacker else CARD_BORDER, 1))
         p.setBrush(HACKER_FILL if hacker else CARD_FILL)
         p.drawPolygon(poly)
+
+    def set_context(self, used: int, maximum: int) -> None:
+        """Скільки токенів контексту зайнято (0, 0 — невідомо/новий чат: індикатор ховається)."""
+        if maximum:
+            self.gauge.set_value(used, maximum)
+        else:
+            self.gauge.reset()
 
     def set_status(self, text: str, ok: bool, details: str = "") -> None:
         color = "#2F9E44" if ok else "#C92A2A"
@@ -1191,6 +1201,8 @@ class ChatPanel(QWidget):
             self._link_color = pal.color(QPalette.ColorRole.Link)
         pal.setColor(QPalette.ColorRole.Link, QColor("#66FF99") if self.terminal.enabled else self._link_color)
         self.view.setPalette(pal)
+        self.gauge.dark = self.terminal.enabled
+        self.gauge.update()
         self._restyle()
         self._md_cache = {}
         self._render()

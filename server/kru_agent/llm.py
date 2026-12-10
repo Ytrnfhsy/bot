@@ -95,6 +95,9 @@ class OllamaClient:
         present = any(m == self.model or m.startswith(self.model + ":") for m in models)
         return {"ok": True, "model": self.model, "model_present": present}
 
+    async def context_size(self) -> int | None:
+        return int(self.options.get("num_ctx") or 0) or None
+
     async def supports_vision(self) -> bool | None:
         """True/False — чи бачить модель зображення (за /api/show → capabilities); None — невідомо."""
         r = await self._client.post(f"{self.base_url}/api/show", json={"model": self.model}, timeout=10)
@@ -215,6 +218,17 @@ class OpenAICompatClient:
             return {"ok": False, "error": str(e)}
         # llama-server обслуговує одну модель (id = --alias); запити з іншою назвою він теж приймає
         return {"ok": True, "model": self.model, "model_present": not models or self.model in models, "served": models}
+
+    async def context_size(self) -> int | None:
+        """llama-server: GET /props → n_ctx (розмір контексту, -c); None — невідомо (інший OpenAI-сумісний сервер)."""
+        root = self.base_url[: -len("/v1")] if self.base_url.endswith("/v1") else self.base_url
+        try:
+            r = await self._client.get(f"{root}/props", timeout=10)
+            props = r.json() if r.status_code == 200 else {}
+        except (httpx.HTTPError, ValueError):
+            return None
+        n = (props.get("default_generation_settings") or {}).get("n_ctx") or props.get("n_ctx")
+        return int(n) if isinstance(n, (int, float)) and n > 0 else None
 
     async def supports_vision(self) -> bool | None:
         """llama-server: GET /props → modalities.vision (є, якщо запущено з --mmproj); None — невідомо."""
