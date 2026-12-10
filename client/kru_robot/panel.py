@@ -384,15 +384,22 @@ class ChatPanel(QWidget):
         self.view.setMinimumHeight(0)
         self.view.setMaximumHeight(420)
         self.view.hide()
-        lay.addWidget(self.view)
+        # «прилипання» до кінця стрічки: поки ти внизу — нові рядки (і хід думок) тримають тебе внизу, навіть
+        # коли Qt розкладає довгий чат частинами; прокрутив вище почитати — позиція не скаче
+        self._follow = True
+        self._rendering = False
+        sb = self.view.verticalScrollBar()
+        sb.valueChanged.connect(self._on_feed_scroll)
+        sb.rangeChanged.connect(self._on_feed_range)
 
-        # чек-лист великої задачі (update_plan)
+        # чек-лист великої задачі (update_plan) — вгорі, над стрічкою: видно весь час, хоч би де була прокрутка
         self.plan = QLabel("", objectName="plan")
         self.plan.setWordWrap(True)
         self.plan.setTextFormat(Qt.TextFormat.RichText)
         self.plan.hide()
         lay.addWidget(self.plan)
         self.plan_steps: list[dict] = []
+        lay.addWidget(self.view)
 
         self.activity = QLabel("", objectName="activity")
         self.activity.setTextFormat(Qt.TextFormat.RichText)
@@ -976,7 +983,22 @@ class ChatPanel(QWidget):
         self.activity.setVisible(bool(text) and not self.history_shown)
         self._fit()
 
+    def _on_feed_scroll(self, value: int) -> None:
+        if not self._rendering:  # прокрутив сам: внизу — стежимо за кінцем, вище — лишаємо, де є
+            self._follow = value >= self.view.verticalScrollBar().maximum() - 8
+
+    def _on_feed_range(self, _lo: int, hi: int) -> None:
+        if self._follow:  # стрічка виросла (нові рядки чи догрузка розкладки) — лишаємось у самому низу
+            self.view.verticalScrollBar().setValue(hi)
+
+    def scroll_to_end(self) -> None:
+        self._follow = True
+        sb = self.view.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
     def add_entry(self, role: str, text: str) -> None:
+        if role == "user":
+            self._follow = True  # своє нове повідомлення — завжди до кінця розмови
         self.entries.append((role, text))
         self.entries = self.entries[-60:]
         self.draft = ""
@@ -1062,6 +1084,7 @@ class ChatPanel(QWidget):
         self.entries.clear()
         self.files.clear()
         self.draft = ""
+        self._follow = True
         self._render()
 
     def ask_confirm(self, cid: str, summary: str, tool: str = "") -> None:
@@ -1397,6 +1420,9 @@ class ChatPanel(QWidget):
             parts.append(f"{icon('retry')} [Повторити](kru-retry:last)")  # як у ChatGPT/Gemini: та сама задача ще раз
         # стрічка — HTML: Markdown кожного запису перетворюється окремо (з кешем), а бульбашки твоїх повідомлень
         # вставляються готовим HTML (усередині Markdown Qt відкидає <img> із таблиці)
+        sb = self.view.verticalScrollBar()
+        kept = sb.value()  # setHtml скидає прокрутку на початок — повернемо, якщо ти читав вище
+        self._rendering = True
         self.view.setHtml("".join(p[1] if isinstance(p, tuple) and p[0] == "html" else
                                   self._md_html(p[1], cache=False) if isinstance(p, tuple) else self._md_html(p)
                                   for p in parts))
@@ -1416,6 +1442,6 @@ class ChatPanel(QWidget):
                 self.view.setFixedHeight(cap)
             else:
                 self.view.setFixedHeight(max(40, min(cap, doc_h)))
-            sb = self.view.verticalScrollBar()
-            sb.setValue(sb.maximum())
         self._fit()
+        sb.setValue(sb.maximum() if self._follow else min(kept, sb.maximum()))
+        self._rendering = False

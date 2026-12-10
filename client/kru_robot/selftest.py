@@ -937,6 +937,45 @@ def run_selftest(app: QApplication, report_path: str) -> int:
 
     check("context_gauge", context_gauge_check)
 
+    def feed_scroll_check():
+        """Стрічка під час ходу думок: унизу — тримається низу (й коли розкладка догружається частинами);
+        прокрутив вище почитати — нова думка не смикає; своє повідомлення — знову вниз. План — над стрічкою."""
+        pn = win.panel
+        lay = pn.plan.parentWidget().layout()
+        need(lay.indexOf(pn.plan) < lay.indexOf(pn.view), "план не над стрічкою")
+        saved = (list(pn.entries), pn.feed_height, getattr(pn, "show_thinking", False), getattr(pn, "busy", False))
+        try:
+            pn.feed_height = 200
+            pn.set_show_thinking(True)
+            pn.busy = True
+            pn.entries = []
+            for i in range(12):
+                pn.entries += [("user", f"питання {i}"), ("assistant", "довга відповідь " * 80)]
+            pn.add_entry("user", "ще питання")
+            pn._render()
+            sb = pn.view.verticalScrollBar()
+            need(sb.maximum() > 0 and sb.value() == sb.maximum(), f"не внизу: {sb.value()}/{sb.maximum()}")
+            for k in range(4):
+                pn.append_thinking("думаю далі, ще кілька слів міркування. " * 4)
+                pn._render()
+                need(sb.value() == sb.maximum(), f"хід думок збив з кінця: {sb.value()}/{sb.maximum()}")
+            sb.setRange(0, sb.maximum() + 300)  # як догрузка розкладки довгого чату
+            need(sb.value() == sb.maximum(), "не пішла за кінцем після догрузки")
+            sb.setValue(sb.maximum() // 3)  # прокрутив вище — читаю
+            spot = sb.value()
+            pn.append_thinking("і ще думка. " * 5)
+            pn._render()
+            need(sb.value() == spot, f"хід думок смикнув прокрутку: {spot} → {sb.value()}")
+            pn.add_entry("user", "нове питання")
+            pn._render()
+            need(sb.value() == sb.maximum(), "своє повідомлення — не до кінця")
+        finally:
+            pn.entries, pn.feed_height, show, pn.busy = saved
+            pn.set_show_thinking(show)
+        return "ok"
+
+    check("feed_scroll", feed_scroll_check)
+
     def vad_check():
         """Детектор голосу: модель із пакета вантажиться; гул, шум і клацання — не мова; запис закінчується,
         щойно стих голос, хоч фон і гучний."""
