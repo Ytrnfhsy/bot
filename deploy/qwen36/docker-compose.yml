@@ -42,9 +42,16 @@ services:
       # від Qwen3.6 не підійде. Без нього ця модель працює лише з текстом.
       MODEL2_FILE: ${MODEL2_FILE:-}
       MMPROJ2_FILE: ${MMPROJ2_FILE:-}
-      N_CPU_MOE2: ${N_CPU_MOE2:-36}      # вага ~36 ГБ: більшість «експертів» у RAM; «out of memory» → збільш
-      CTX_SIZE2: ${CTX_SIZE2:-32768}
+      # Ядро ~24.7 ГБ (шари «експертів») + таблиця Engram (друга частина файлу, ~11.5 ГБ): її рядки читаються
+      # рідко й живуть у звичайній RAM (-ot per_layer_token_embd=CPU), VRAM вона не їсть. «out of memory» → збільш N_CPU_MOE2.
+      N_CPU_MOE2: ${N_CPU_MOE2:-30}
+      CTX_SIZE2: ${CTX_SIZE2:-65536}
       UBATCH2: ${UBATCH2:-512}
+      # Необов'язково (на свій розсуд, перевір за логом): LAZY2 — режим --lazy-mode (читання таблиці з диска за потреби;
+      # допустимі значення: docker exec qwen36 /app/llama-server --help | grep -A8 lazy-mode), SPEC2 — наприклад draft-mtp
+      # (вбудований у кожен квант MTP прискорює генерацію)
+      LAZY2: ${LAZY2:-}
+      SPEC2: ${SPEC2:-}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
@@ -95,6 +102,11 @@ services:
           P2="$$MMPROJ2_FILE"
           [ -n "$$P2" ] || P2=$$(ls /models/mmproj-Qwen4*.gguf 2>/dev/null | head -1 | xargs -r basename)
           [ -n "$$P2" ] && [ -f "/models/$$P2" ] && V2="mmproj = /models/$$P2"
+          X2=""
+          [ -n "$$LAZY2" ] && X2="lazy-mode = $$LAZY2
+        "
+          [ -n "$$SPEC2" ] && X2="$${X2}spec-type = $$SPEC2"
+          # семплінг із картки моделі для режиму міркувань (temperature 1.0)
           cat >> $$P <<EOF
         [qwen4-35b-a3b]
         model = /models/$$M2
@@ -102,7 +114,13 @@ services:
         n-cpu-moe = $$N_CPU_MOE2
         ubatch-size = $$UBATCH2
         batch-size = $$(BATCH_OF "$$UBATCH2")
+        override-tensor = per_layer_token_embd=CPU
+        temp = 1.0
+        top-p = 0.95
+        top-k = 20
+        min-p = 0
         $$V2
+        $$X2
         EOF
           echo "[qwen36] qwen4-35b-a3b: $$M2, --n-cpu-moe $$N_CPU_MOE2, контекст $$CTX_SIZE2, зір: $${V2:-вимкнено}"
         fi
