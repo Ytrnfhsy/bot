@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Модель агента Kru — Qwen3.6-35B-A3B у llama-server (deploy/qwen36/docker-compose.yml).
+# Модель агента Kru — llama-server у режимі router (deploy/qwen36/docker-compose.yml): тримає в пам'яті одну
+# модель із кількох (Qwen3.6-35B-A3B, Qwen4-35B-A3B, якщо її файли лежать поруч) і міняє їх за запитом —
+# перемикати можна прямо в клієнті Kru (меню «Модель»).
 #   deploy/model.sh start    — запустити (і надалі підніматиметься сама після перезавантаження)
 #   deploy/model.sh stop     — зупинити
-#   deploy/model.sh status   — що запущено і скільки зайнято VRAM
+#   deploy/model.sh status   — що запущено, яка модель завантажена і скільки зайнято VRAM
 #   deploy/tune.sh           — підібрати --n-cpu-moe / контекст / ubatch під свою відеокарту
 #                              (результат — у deploy/qwen36/.env, його читає compose і цей скрипт)
 #
@@ -43,10 +45,10 @@ set_key() {  # set_key KEY VALUE — оновити (або додати) KRU_KE
   fi
 }
 
-wait_ready() {
-  echo -n "Чекаю, поки модель завантажиться"
+wait_ready() {  # router піднявся (список моделей відповідає)
+  echo -n "Чекаю, поки сервер моделей підніметься"
   for _ in $(seq 1 120); do
-    if curl -sf "${LLM_URL}/health" >/dev/null 2>&1; then
+    if curl -sf "${LLM_URL}/models" >/dev/null 2>&1; then
       echo " — готово."
       return 0
     fi
@@ -54,8 +56,41 @@ wait_ready() {
     sleep 5
   done
   echo
-  echo "Модель не піднялася за 10 хв. Лог: docker compose -f ${COMPOSE} logs --tail 50"
+  echo "Сервер не піднявся за 10 хв. Лог: docker compose -f ${COMPOSE} logs --tail 50"
   exit 1
+}
+
+model_state() {  # model_state ID → loaded | loading | unloaded | failed | ""
+  curl -sf "${LLM_URL}/models" | python3 -c '
+import json, sys
+want = sys.argv[1]
+for m in json.load(sys.stdin).get("data", []):
+    if m.get("id") == want:
+        st = m.get("status") or {}
+        print("failed" if st.get("failed") else st.get("value", ""))
+' "$1" 2>/dev/null || true
+}
+
+load_model() {  # load_model ID — завантажити модель у VRAM/RAM і дочекатись (велика — до кількох хвилин)
+  curl -sf -X POST "${LLM_URL}/models/load" -H 'Content-Type: application/json' \
+    -d "{\"model\": \"$1\"}" >/dev/null || { echo "Не вдалось попросити завантажити $1"; return 1; }
+  echo -n "Завантажую ${1} (це може тривати кілька хвилин)"
+  for _ in $(seq 1 240); do
+    case "$(model_state "$1")" in
+      loaded) echo " — готово."; return 0 ;;
+      failed) echo; echo "Не завантажилась. Лог: docker logs --tail 50 qwen36"; return 1 ;;
+    esac
+    echo -n "."
+    sleep 5
+  done
+  echo; echo "Не завантажилась за 20 хв. Лог: docker logs --tail 50 qwen36"; return 1
+}
+
+# Яку модель прогріти при старті: ту, що обрано в клієнті (її запам'ятовує агент), інакше типову
+wanted_model() {
+  local f="${KRU_DATA_DIR:-${HOME}/.local/share/kru}/model.txt" id=""
+  [[ -f "${f}" ]] && id="$(tr -d '[:space:]' < "${f}")"
+  echo "${id:-qwen3.6-35b-a3b}"
 }
 
 case "${1:-}" in
@@ -85,6 +120,12 @@ case "${1:-}" in
     # shellcheck disable=SC2086
     docker compose -f "${COMPOSE}" up -d ${SERVICES}
     wait_ready
+    WANT="$(wanted_model)"
+    [[ -n "$(model_state "${WANT}")" ]] || WANT="qwen3.6-35b-a3b"
+    load_model "${WANT}" || true
+    if [[ -f "$(ls "${MODEL_DIR}"/Qwen4*.gguf 2>/dev/null | head -1)" ]]; then
+      echo "🔀 Є й Qwen4 — перемикати моделі можна в клієнті Kru (меню «Модель»)."
+    fi
     set_key MODEL qwen3.6-35b-a3b
     set_key LLM_URL "${LLM_URL}"
     set_key BACKEND openai
@@ -109,7 +150,13 @@ case "${1:-}" in
     docker ps --filter name=qwen36 --filter name=kru-embed --format '{{.Names}}: {{.Status}}'
     docker logs qwen36 2>&1 | grep -m1 -- '--n-cpu-moe' | sed 's/^\[qwen36\] /налаштування: /' || true
     [[ -f "${TUNED}" ]] && grep -m1 '^# підібрано' "${TUNED}" | sed 's/^# //' || true
-    curl -s "${LLM_URL}/v1/models" | grep -o '"id":"[^"]*"' | head -1 || echo "llama-server не відповідає на ${LLM_URL}"
+    if curl -sf "${LLM_URL}/models" >/dev/null 2>&1; then
+      for id in $(curl -s "${LLM_URL}/models" | grep -o '"id":"[^"]*"' | cut -d'"' -f4); do
+        echo "модель ${id}: $(model_state "${id}")"
+      done
+    else
+      echo "llama-server не відповідає на ${LLM_URL}"
+    fi
     curl -sf "${EMBED_URL}/health" >/dev/null 2>&1 && echo "🧠 ембединги: працюють (${EMBED_URL})" \
       || echo "🧠 ембединги: не запущено — пам'ять шукається лише за словами"
     nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null \

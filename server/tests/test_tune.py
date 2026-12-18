@@ -93,13 +93,29 @@ def test_runner_bench_reads_llama_timings(monkeypatch):
 
     def http(path, payload=None, timeout=600):
         calls.append(path)
-        if path == "/health":
-            return {"status": "ok"}
+        if path == "/models":  # llama-server у режимі router: основна модель уже в пам'яті
+            return {"data": [{"id": tune.ALIAS, "status": {"value": "loaded"}}]}
+        if path == "/models/load":
+            assert payload == {"model": tune.ALIAS}
+            return {"success": True}
+        assert payload["model"] == tune.ALIAS  # у router без назви моделі запит не обслуговується
         return {"timings": {"prompt_per_second": 812.5, "predicted_per_second": 31.2}}
 
     monkeypatch.setattr(r, "_http", http)
     monkeypatch.setattr(r, "free_vram_mb", lambda: 1234)
     t = r.run(tune.Trial(65536, 512, 24))
     assert t.ok and (t.pp, t.tg, t.free_mb) == (812.5, 31.2, 1234)
-    assert calls == ["/health", "/completion", "/completion"]
+    assert calls == ["/models", "/models/load", "/models", "/completion", "/completion"]
     assert round(t.step_s, 1) == round(4000 / 812.5 + 300 / 31.2, 1)
+
+
+def test_runner_reports_failed_model_load_as_oom(monkeypatch):
+    r = tune.Runner(timeout=5)
+    monkeypatch.setattr(r, "_compose", lambda *a, **k: None)
+    monkeypatch.setattr(r, "_inspect", lambda: ("running", 0))  # контейнер router живий, впала лише модель
+    monkeypatch.setattr(r, "_logs", lambda: "cudamalloc failed: out of memory")
+    monkeypatch.setattr(r, "_http", lambda path, payload=None, timeout=600: (
+        {"data": [{"id": tune.ALIAS, "status": {"value": "unloaded", "failed": True, "exit_code": 1}}]}
+        if path == "/models" else {"success": True}))
+    t = r.run(tune.Trial(65536, 512, 24))
+    assert not t.ok and "VRAM" in t.reason

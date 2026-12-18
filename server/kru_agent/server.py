@@ -26,6 +26,8 @@
   {"type": "tts", "id": "...", "text": "...", "voice": "Speaker_67", "effect": "natural", "speed": 1.0}  — озвучити
       (HolosTTS); voice/effect/speed необов'язкові: типово — з налаштувань сервера (KRU_TTS_VOICE, KRU_VOICE_EFFECT)
       stream=true — частинами по реченнях: кілька tts_audio з part (0, 1, …) і last; {"type": "tts_stop", "id"} — досить
+  {"type": "models"}  — які моделі є й яка зараз обрана; {"type": "set_model", "model": "qwen4-35b-a3b"} — перемкнутись
+      (лише адміністратор, лише коли жодна задача не виконується; завантаження великої моделі — до кількох хвилин)
   {"type": "ping"}
 
 Задача не скасовується, коли з'єднання рветься: вона доробляється на сервері, а після перепідключення
@@ -60,6 +62,9 @@
   {"type": "voice_text", "id", "text", "ignored"?: true, "wake_only"?: true} | {"type": "voice_error", "id", "message"}
       ignored — схоже на шум (heard — що почуто); wake_only — лише звертання без питання
   {"type": "tts_audio", "id", "format": "wav", "data": "<base64>"} | {"type": "tts_error", "id", "message"}
+  {"type": "models", "current": "...", "switchable": bool, "models": [{"id", "status": loaded|loading|unloaded|failed}]}
+  {"type": "model", "model": "...", "state": "loading|ready|error", "vision"?: bool, "message"?: "..."}
+      — перемикання моделі: loading → ready (або error); приходить усім підключеним клієнтам
   {"type": "error", "message": "..."}
   {"type": "pong"}
 """
@@ -260,6 +265,7 @@ class TaskHub:
     def __init__(self) -> None:
         self.tasks: dict[str, RunningTask] = {}
         self.connections: dict[str, set[Connection]] = {}  # відкриті підключення кожного користувача
+        self.switching = ""  # модель, на яку зараз перемикаємось (поки вантажиться — нові задачі не беремо)
 
     async def notify(self, owner: str, ev: dict[str, Any]) -> None:
         for conn in list(self.connections.get(owner, ())):
@@ -352,6 +358,44 @@ class Connection:
         log.info("Віддаю файл %s (%d байт)", shown, len(data))
         await self.send({"type": "file_data", "id": fid, "path": shown, "name": p.name, "size": len(data),
                          "data": base64.b64encode(data).decode("ascii")})
+
+    async def _models(self) -> None:
+        info = await self.agent.available_models()
+        info["switchable"] = bool(info.get("switchable")) and self.user.role == "admin"
+        await self.send({"type": "models", **info})
+
+    async def _set_model(self, model: str) -> None:
+        """Перемкнути модель для всього агента (і Telegram теж): лише адмін, лише коли нічого не виконується."""
+        if self.user.role != "admin":
+            await self.send({"type": "model", "model": model, "state": "error",
+                             "message": "Перемикати модель може лише адміністратор."})
+            return
+        if any(rt.running for rt in self.hub.tasks.values()):
+            await self.send({"type": "model", "model": model, "state": "error",
+                             "message": "Зараз виконується задача — дочекайся її кінця або зупини (■)."})
+            return
+        if self.hub.switching:
+            await self.send({"type": "model", "model": model, "state": "error",
+                             "message": "Модель уже перемикається — зачекай."})
+            return
+        self.hub.switching = model
+
+        async def everyone(ev: dict[str, Any]) -> None:
+            for conns in list(self.hub.connections.values()):
+                for c in list(conns):
+                    await c.send(ev)
+            if self not in self.hub.connections.get(self.user.name, ()):
+                await self.send(ev)
+
+        try:
+            await everyone({"type": "model", "model": model, "state": "loading"})
+            await self.agent.switch_model(model)
+            await everyone({"type": "model", "model": model, "state": "ready", "vision": self.agent.vision})
+        except Exception as e:  # noqa: BLE001
+            log.warning("Не вдалось перемкнути модель на %s: %s", model, e)
+            await everyone({"type": "model", "model": self.agent.llm.model, "state": "error", "message": str(e)})
+        finally:
+            self.hub.switching = ""
 
     async def _wake_model(self) -> None:
         """Модель своєї фрази-активатора для робота (kru wakeword train): класифікатор і мережі відбитків."""
@@ -477,6 +521,9 @@ class Connection:
                     retry = msg.get("retry") is True
                     if not text and not retry:
                         continue
+                    if self.hub.switching:
+                        await self.send({"type": "error", "message": "Модель перемикається — зачекай, поки завантажиться."})
+                        continue
                     if busy := self.hub.get(self.user.name):
                         msg = (f"Зараз виконується заплановане завдання «{busy.scheduled[:60]}». Зачекай або зупини його (■)."
                                if busy.scheduled else "Я ще працюю над попередньою задачею. Скасуй її або зачекай.")
@@ -509,6 +556,12 @@ class Connection:
                     await self._send_file(msg)
                 elif kind == "wake_model":
                     await self._wake_model()
+                elif kind == "models":
+                    await self._models()
+                elif kind == "set_model":
+                    task = asyncio.create_task(self._set_model(str(msg.get("model") or "")))
+                    self._bg.add(task)
+                    task.add_done_callback(self._bg.discard)
                 elif kind == "tts_stop":
                     if self._tts_now == msg.get("id"):
                         self._tts_now = None
