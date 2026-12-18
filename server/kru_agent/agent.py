@@ -276,6 +276,8 @@ class Agent:
         self.config = config
         config.ensure_dirs()
         self.llm = llm or create_llm(config)
+        if (saved := self._saved_model()) and llm is None:  # модель, обрана в клієнті, переживає перезапуск
+            config.model = self.llm.model = saved
         self.storage = storage or Storage(config.db_path)
         self.registry = registry or build_registry()
         self.embedder = Embedder(config)
@@ -289,6 +291,42 @@ class Agent:
         self._ctx_by_session: dict[str, tuple[int, int]] = {}  # чат → (зайнято, всього) після останнього кроку
         self._session_locks: dict[str, asyncio.Lock] = {}
         self.voice = Voice(config)
+
+    # ---------------- вибір моделі (перемикання в клієнті) ----------------
+    @property
+    def _model_file(self) -> Any:
+        return self.config.data_dir / "model.txt"
+
+    def _saved_model(self) -> str:
+        try:
+            return self._model_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    async def available_models(self) -> dict[str, Any]:
+        probe = getattr(self.llm, "available_models", None)
+        info = await probe() if probe else {"switchable": False, "models": []}
+        return {"current": self.llm.model, **info}
+
+    async def switch_model(self, model: str, on_state: Any = None) -> None:
+        """Перемкнутись на іншу модель (router llama-server сам вивантажить стару й завантажить нову).
+        Скидає все, що залежить від моделі: розмір контексту, зір, індикатор заповнення."""
+        info = await self.available_models()
+        if model not in {m["id"] for m in info["models"]}:
+            raise ValueError(f"невідома модель: {model}")
+        loader = getattr(self.llm, "load_model", None)
+        if loader:
+            await loader(model, on_state)
+        self.llm.model = self.config.model = model
+        self._ctx_size = None
+        self._ctx_by_session.clear()
+        self._vision_checked = float("-inf")
+        try:
+            self._model_file.write_text(model + "\n", encoding="utf-8")
+        except OSError:
+            log.warning("Не вдалось зберегти вибір моделі у %s", self._model_file)
+        await self.refresh_vision(force=True)
+        log.info("Модель: %s", model)
 
     def make_context(self, user: User | None = None) -> ToolContext:
         """Контекст задачі конкретного користувача: його тека, пам'ять і дозволені інструменти."""

@@ -976,6 +976,59 @@ def run_selftest(app: QApplication, report_path: str) -> int:
 
     check("feed_scroll", feed_scroll_check)
 
+    def model_switch_check():
+        """Меню «Модель»: список від сервера (router), вибір → set_model; loading → ready оновлює статус і
+        скидає індикатор контексту; на помилці лишається стара модель; без router — перемикання недоступне."""
+        sent = []
+        real_send = win.conn.send
+        win.conn.send = lambda m: (sent.append(m), True)[1]
+        busy, show = win.busy, win.show_panel
+        win.show_panel = lambda: None  # панель тут ще не показуємо — це далі в тесті
+        try:
+            win.busy = False
+            win.on_event({"type": "hello", "name": "Kru", "model": "qwen3.6-35b-a3b", "version": "x", "vision": True,
+                          "user": "owner", "role": "admin", "voice": {}})
+            need(win.model_title("qwen4-35b-a3b") == "Qwen4-35B-A3B", win.model_title("qwen4-35b-a3b"))
+            win.menu_model.aboutToShow.emit()
+            need({"type": "models"} in sent, "меню не спитало список моделей")
+            win.on_event({"type": "models", "current": "qwen3.6-35b-a3b", "switchable": True, "models": [
+                {"id": "qwen3.6-35b-a3b", "status": "loaded"}, {"id": "qwen4-35b-a3b", "status": "unloaded"}]})
+            acts = [a for a in win.menu_model.actions() if a.isCheckable()]
+            need([a.text() for a in acts] == ["Qwen3.6-35B-A3B · в пам'яті", "Qwen4-35B-A3B"], [a.text() for a in acts])
+            need(acts[0].isChecked() and not acts[1].isChecked() and acts[1].isEnabled(), "позначка поточної моделі")
+            acts[1].trigger()
+            need({"type": "set_model", "model": "qwen4-35b-a3b"} in sent, f"set_model не надіслано: {sent}")
+            win.on_event({"type": "context", "used": 5000, "max": 65536})
+            win.on_event({"type": "model", "model": "qwen4-35b-a3b", "state": "loading"})
+            need("Завантажую Qwen4-35B-A3B" in win.panel.activity.text(), win.panel.activity.text())
+            win.on_event({"type": "model", "model": "qwen4-35b-a3b", "state": "ready", "vision": False})
+            need("qwen4-35b-a3b · без зору" in win.panel.status.text(), win.panel.status.text())
+            need(not win.panel.gauge.isVisibleTo(win.panel), "індикатор контексту не скинуто")
+            need(win._models["current"] == "qwen4-35b-a3b", "поточна модель не оновилась")
+            win.on_event({"type": "model", "model": "qwen4-35b-a3b", "state": "error", "message": "мало пам'яті"})
+            import html as _html
+
+            need("мало пам'яті" in _html.unescape(win.panel.activity.text()) and "qwen4-35b-a3b" in win.panel.status.text(),
+                 (win.panel.activity.text(), win.panel.status.text()))
+            # без router: лише поточна, перемикання недоступне
+            win.on_event({"type": "models", "current": "qwen3.6-35b-a3b", "switchable": False,
+                          "models": [{"id": "qwen3.6-35b-a3b", "status": "loaded"}]})
+            need(not any(a.isEnabled() for a in win.menu_model.actions() if a.isCheckable() and not a.isChecked()),
+                 "без router перемикання має бути недоступне")
+            # під час задачі — не перемикаємо
+            sent.clear()
+            win.busy = True
+            win.set_model("qwen4-35b-a3b")
+            need(not sent and "дочекайся" in win.panel.activity.text(), "перемкнули під час задачі")
+        finally:
+            win.conn.send = real_send
+            win.busy = busy
+            del win.show_panel
+        need(win.show_panel == show, "show_panel")
+        return "ok"
+
+    check("model_switch", model_switch_check)
+
     def vad_check():
         """Детектор голосу: модель із пакета вантажиться; гул, шум і клацання — не мова; запис закінчується,
         щойно стих голос, хоч фон і гучний."""

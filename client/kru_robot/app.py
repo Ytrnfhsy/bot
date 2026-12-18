@@ -439,12 +439,100 @@ class RobotWindow(QWidget):
         self.act_thinking.setChecked(self.settings.show_thinking)
         self.act_thinking.toggled.connect(self.set_show_thinking)
         self.menu.addAction(self.act_thinking)
+        self.menu_model = self.menu.addMenu(menu_icon("settings"), "Модель")
+        self.menu_model.aboutToShow.connect(self._ask_models)
+        self._models: dict = {}
+        self._fill_model_menu()
         self.menu.addAction(menu_icon("settings"), "Налаштування…", self.open_settings)
         self.act_hide = QAction(menu_icon("hide"), "Сховати робота", self)
         self.act_hide.triggered.connect(self.toggle_visible)
         self.menu.addAction(self.act_hide)
         self.menu.addSeparator()
         self.menu.addAction(menu_icon("quit"), "Вийти", QApplication.quit)
+
+    # ---------------- вибір моделі ----------------
+    @staticmethod
+    def model_title(model_id: str) -> str:
+        """qwen4-35b-a3b → Qwen4-35B-A3B"""
+        parts = str(model_id).split("-")
+        return "-".join([parts[0][:1].upper() + parts[0][1:]] + [p.upper() for p in parts[1:]])
+
+    def _ask_models(self) -> None:
+        self.conn.send({"type": "models"})  # відповідь оновить меню, навіть якщо воно вже відкрите
+
+    def _fill_model_menu(self) -> None:
+        from PySide6.QtGui import QActionGroup
+
+        m = self.menu_model
+        m.clear()
+        info = self._models
+        models = info.get("models") or []
+        if not models:
+            act = m.addAction("немає зв'язку з агентом")
+            act.setEnabled(False)
+            return
+        group = QActionGroup(m)
+        group.setExclusive(True)
+        icons = {"loaded": " · в пам'яті", "loading": " · завантажується…", "failed": " · помилка"}
+        for item in models:
+            text = self.model_title(item["id"]) + icons.get(item.get("status"), "")
+            act = m.addAction(text)
+            act.setCheckable(True)
+            act.setActionGroup(group)
+            act.setChecked(item["id"] == info.get("current"))
+            act.setEnabled(bool(info.get("switchable")) or item["id"] == info.get("current"))
+            act.triggered.connect(lambda _=False, mid=item["id"]: self.set_model(mid))
+        if not info.get("switchable"):
+            m.addSeparator()
+            hint = m.addAction("перемикання: сервер моделей у режимі router (README, 1.1)")
+            hint.setEnabled(False)
+
+    def set_model(self, model_id: str) -> None:
+        if model_id == self._models.get("current"):
+            return
+        self.touch()
+        self.show_panel()
+        if self.busy:
+            self.panel.set_activity("⏳ Спершу дочекайся завершення задачі або зупини її (■) — потім перемкнеш модель")
+            return
+        if not self.conn.send({"type": "set_model", "model": model_id}):
+            self.panel.set_activity("⚠ Немає зв'язку з агентом")
+
+    def _on_models(self, ev: dict) -> None:
+        self._models = {"current": ev.get("current"), "switchable": ev.get("switchable"),
+                        "models": [m for m in ev.get("models", []) if isinstance(m, dict) and m.get("id")]}
+        self._fill_model_menu()
+
+    def _on_model(self, ev: dict) -> None:
+        """Перемикання моделі на сервері: loading → ready | error (приходить усім підключеним клієнтам)."""
+        name = self.model_title(ev.get("model", ""))
+        state = ev.get("state")
+        if state == "loading":
+            self.panel.set_activity(f"🔄 Завантажую {name}… (велика модель — до кількох хвилин)")
+            self.panel.set_status(f"{self._hello_name} · завантажую {name}…", True)
+            self.robot.set_state("thinking")
+        elif state == "ready":
+            self._models["current"] = ev.get("model")
+            self._show_status(ev.get("model", ""), ev.get("vision"))
+            self._set_context(0, 0)  # у нової моделі свій контекст — індикатор оновиться після першого кроку
+            self.robot.set_state("idle")
+            eye = "бачить зображення" if ev.get("vision") else "лише текст"
+            self.panel.set_activity(f"✅ Модель {name} готова ({eye}). Нові відповіді — вже від неї")
+        elif state == "error":
+            self._models["current"] = ev.get("model") or self._models.get("current")
+            self._show_status(ev.get("model", ""), self._hello_vision)
+            self.robot.set_state("idle")
+            self.panel.set_activity(f"⚠ Не вдалося перемкнути модель: {ev.get('message', 'помилка')}")
+        self.show_panel()
+
+    _hello_name, _hello_vision, _hello_user = "Kru", None, ""
+
+    def _show_status(self, model: str, vision) -> None:
+        self._hello_vision = vision
+        eye = {True: " · 👁", False: " · без зору"}.get(vision, "")
+        mic = " · 🎤" if self.voice_caps["stt"] else ""
+        user = f" · {self._hello_user}" if self._hello_user and self._hello_user != "owner" else ""
+        self.panel.set_status(f"{self._hello_name} · підключено · {str(model).split('/')[-1]}{eye}{mic}{user}", True)
 
     def set_show_thinking(self, show: bool) -> None:
         """Вмикач «Показувати хід думок»: міркування моделі — приглушеним блоком у стрічці."""
@@ -1470,12 +1558,10 @@ class RobotWindow(QWidget):
             return
         if t == "hello":
             name = ev.get("name") or "Kru"
-            model = str(ev.get("model", "")).split("/")[-1]
-            eye = {True: " · 👁", False: " · без зору"}.get(ev.get("vision"), "")
-            user = f" · {ev['user']}" if ev.get("user") and ev.get("user") != "owner" else ""
+            self._hello_name, self._hello_user = name, ev.get("user") or ""
+            self._models["current"] = ev.get("model")
             self._set_voice_caps(ev.get("voice"))
-            mic = " · 🎤" if self.voice_caps["stt"] else ""
-            self.panel.set_status(f"{name} · підключено · {model}{eye}{mic}{user}", True)
+            self._show_status(ev.get("model", ""), ev.get("vision"))
             if "user" not in ev:  # сервер ще старої версії — чати працюватимуть неправильно
                 self.panel.add_entry(
                     "error",
@@ -1492,6 +1578,10 @@ class RobotWindow(QWidget):
             self.setWindowTitle(name)
             if self.tray:
                 self.tray.setToolTip(name)
+        elif t == "models":
+            self._on_models(ev)
+        elif t == "model":
+            self._on_model(ev)
         elif t == "status":
             state = ev.get("state")
             if state == "thinking":  # новий крок моделі: її виклики інструментів знову рахуються з 0

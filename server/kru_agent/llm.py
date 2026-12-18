@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -97,6 +99,18 @@ class OllamaClient:
 
     async def context_size(self) -> int | None:
         return int(self.options.get("num_ctx") or 0) or None
+
+    async def available_models(self) -> dict[str, Any]:
+        """Моделі, між якими можна перемикатись: в Ollama — усі завантажені (ollama pull)."""
+        try:
+            names = await self.list_models()
+        except Exception:  # noqa: BLE001
+            names = []
+        return {"switchable": len(names) > 1, "models": [{"id": n, "status": "unloaded"} for n in names]}
+
+    async def load_model(self, model: str, on_state: Any = None) -> None:
+        """Ollama вантажить модель сама, коли її вперше попросять."""
+        return None
 
     async def supports_vision(self) -> bool | None:
         """True/False — чи бачить модель зображення (за /api/show → capabilities); None — невідомо."""
@@ -219,11 +233,58 @@ class OpenAICompatClient:
         # llama-server обслуговує одну модель (id = --alias); запити з іншою назвою він теж приймає
         return {"ok": True, "model": self.model, "model_present": not models or self.model in models, "served": models}
 
-    async def context_size(self) -> int | None:
-        """llama-server: GET /props → n_ctx (розмір контексту, -c); None — невідомо (інший OpenAI-сумісний сервер)."""
-        root = self.base_url[: -len("/v1")] if self.base_url.endswith("/v1") else self.base_url
+    @property
+    def _root(self) -> str:
+        return self.base_url[: -len("/v1")] if self.base_url.endswith("/v1") else self.base_url
+
+    async def available_models(self) -> dict[str, Any]:
+        """llama-server у режимі router (--models-preset): GET /models → кожна модель із станом
+        (loaded / loading / unloaded). Звичайний одномодельний сервер чи інший OpenAI-сумісний — лише поточна."""
         try:
-            r = await self._client.get(f"{root}/props", timeout=10)
+            r = await self._client.get(f"{self._root}/models", timeout=10)
+            items = r.json().get("data") if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError, AttributeError):
+            items = None
+        models = []
+        for m in items or []:
+            if not isinstance(m, dict) or not m.get("id"):
+                continue
+            st = m.get("status")
+            state = st.get("value") if isinstance(st, dict) else (st if isinstance(st, str) else "")
+            if isinstance(st, dict) and st.get("failed"):
+                state = "failed"
+            models.append({"id": str(m["id"]), "status": state or "unloaded"})
+        routed = bool(models) and all("status" in m for m in (items or []) if isinstance(m, dict))
+        return {"switchable": routed and len(models) > 1, "models": models or [{"id": self.model, "status": "loaded"}]}
+
+    async def load_model(self, model: str, on_state: Any = None, timeout: float = 900.0) -> None:
+        """Router: POST /models/load і чекаємо, поки модель стане loaded (великі моделі вантажаться хвилину-дві).
+        on_state(status) — для показу «завантажується…». Помилка завантаження → OllamaError."""
+        r = await self._client.post(f"{self._root}/models/load", json={"model": model}, timeout=30)
+        if r.status_code >= 400:
+            raise OllamaError(f"не вдалось завантажити {model}: HTTP {r.status_code} {r.text[:300]}")
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            info = await self.available_models()
+            cur = next((m for m in info["models"] if m["id"] == model), None)
+            state = cur["status"] if cur else ""
+            if state != last and on_state:
+                last = state
+                await on_state(state)
+            if state == "loaded":
+                return
+            if state == "failed":
+                raise OllamaError(f"{model} не завантажилась (дивись лог: docker logs qwen36)")
+            await asyncio.sleep(2)
+        raise OllamaError(f"{model} не завантажилась за {int(timeout)} с")
+
+    async def context_size(self) -> int | None:
+        """llama-server: GET /props → n_ctx (розмір контексту, -c); None — невідомо (інший OpenAI-сумісний сервер).
+        У режимі router потрібен ?model=: у кожної моделі свій контекст."""
+        root = self._root
+        try:
+            r = await self._client.get(f"{root}/props", params={"model": self.model}, timeout=10)
             props = r.json() if r.status_code == 200 else {}
         except (httpx.HTTPError, ValueError):
             return None
@@ -232,8 +293,7 @@ class OpenAICompatClient:
 
     async def supports_vision(self) -> bool | None:
         """llama-server: GET /props → modalities.vision (є, якщо запущено з --mmproj); None — невідомо."""
-        root = self.base_url[: -len("/v1")] if self.base_url.endswith("/v1") else self.base_url
-        r = await self._client.get(f"{root}/props", timeout=10)
+        r = await self._client.get(f"{self._root}/props", params={"model": self.model}, timeout=10)
         if r.status_code != 200:
             return None
         modalities = r.json().get("modalities")

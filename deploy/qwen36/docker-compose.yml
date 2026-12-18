@@ -24,6 +24,7 @@ services:
     volumes:
       - ${MODEL_DIR:-../..}:/models:ro
     environment:
+      # ── Модель 1 (типова): Qwen3.6-35B-A3B ──
       MODEL_FILE: ${MODEL_FILE:-Qwen3.6-35B-A3B-UD-Q4_K_M.gguf}
       MMPROJ_FILE: ${MMPROJ_FILE:-mmproj-Qwen3.6-35B-A3B-F16.gguf}
       # Скільки шарів «експертів» тримати у RAM (на CPU), решта — на GPU. Менше = швидше, але більше VRAM.
@@ -36,33 +37,80 @@ services:
       UBATCH: ${UBATCH:-512}
       # 1 — тримати візуальний модуль на CPU (економить VRAM, але картинки обробляються повільніше)
       MMPROJ_ON_CPU: ${MMPROJ_ON_CPU:-0}
+      # ── Модель 2: Qwen4-35B-A3B (перша частина файлу з -00001-of-…; порожньо — шукається Qwen4*.gguf у MODEL_DIR) ──
+      # З'являється в клієнті (меню «Модель»), лише якщо файл знайдено. mmproj — лише від Qwen4 (mmproj-Qwen4*.gguf):
+      # від Qwen3.6 не підійде. Без нього ця модель працює лише з текстом.
+      MODEL2_FILE: ${MODEL2_FILE:-}
+      MMPROJ2_FILE: ${MMPROJ2_FILE:-}
+      N_CPU_MOE2: ${N_CPU_MOE2:-36}      # вага ~36 ГБ: більшість «експертів» у RAM; «out of memory» → збільш
+      CTX_SIZE2: ${CTX_SIZE2:-32768}
+      UBATCH2: ${UBATCH2:-512}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        VISION=""
+        # llama-server у режимі router: сам вантажить ту модель, що названа в запиті (поле "model"), а іншу
+        # вивантажує (--models-max 1: у 12 ГБ VRAM поміщається лише одна). Список моделей — пресет /tmp/models.ini.
+        P=/tmp/models.ini
+        BATCH_OF() { [ "$$1" -gt 2048 ] && echo "$$1" || echo 2048; }
+        cat > $$P <<EOF
+        version = 1
+        [*]
+        n-gpu-layers = 99
+        flash-attn = on
+        cache-type-k = q8_0
+        cache-type-v = q8_0
+        parallel = 1
+        jinja = true
+        temp = 0.6
+        top-p = 0.95
+        top-k = 20
+        min-p = 0
+        EOF
+        # --- Модель 1 ---
         NCM="$${N_CPU_MOE:-26}"
+        VISION=""
         if [ -f "/models/$$MMPROJ_FILE" ]; then
-          VISION="--mmproj /models/$$MMPROJ_FILE"
-          [ "$$MMPROJ_ON_CPU" = "1" ] && VISION="$$VISION --no-mmproj-offload" || NCM="$${N_CPU_MOE:-30}"
-          echo "[qwen36] зір: увімкнено ($$MMPROJ_FILE)"
+          VISION="mmproj = /models/$$MMPROJ_FILE"
+          [ "$$MMPROJ_ON_CPU" = "1" ] && VISION="$$VISION
+        no-mmproj-offload = true" || NCM="$${N_CPU_MOE:-30}"
+          echo "[qwen36] qwen3.6-35b-a3b: зір увімкнено ($$MMPROJ_FILE)"
         else
-          echo "[qwen36] зір: вимкнено (немає /models/$$MMPROJ_FILE)"
+          echo "[qwen36] qwen3.6-35b-a3b: зір вимкнено (немає /models/$$MMPROJ_FILE)"
         fi
-        echo "[qwen36] --n-cpu-moe $$NCM, контекст $${CTX_SIZE}, ubatch $${UBATCH}"
-        BATCH=2048
-        [ "$$UBATCH" -gt 2048 ] && BATCH="$$UBATCH"
-        exec /app/llama-server \
-          -m "/models/$$MODEL_FILE" $$VISION \
-          --alias qwen3.6-35b-a3b \
-          --host 0.0.0.0 --port 8080 \
-          -ngl 99 --n-cpu-moe "$$NCM" \
-          -fa on -c "$$CTX_SIZE" -ctk q8_0 -ctv q8_0 \
-          -b "$$BATCH" -ub "$$UBATCH" \
-          -np 1 \
-          --jinja \
-          --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0
-        # Щоб вимкнути «міркування» (швидше, але простіше відповіді), додай у рядок вище:
-        #   --chat-template-kwargs '{"enable_thinking": false}'
+        cat >> $$P <<EOF
+        [qwen3.6-35b-a3b]
+        model = /models/$$MODEL_FILE
+        ctx-size = $$CTX_SIZE
+        n-cpu-moe = $$NCM
+        ubatch-size = $$UBATCH
+        batch-size = $$(BATCH_OF "$$UBATCH")
+        $$VISION
+        EOF
+        echo "[qwen36] qwen3.6-35b-a3b: --n-cpu-moe $$NCM, контекст $$CTX_SIZE, ubatch $$UBATCH"
+        # --- Модель 2 (якщо файли є) ---
+        M2="$$MODEL2_FILE"
+        [ -n "$$M2" ] || M2=$$(ls /models/Qwen4*.gguf 2>/dev/null | grep -vi mmproj | grep -Ev -- '-0*([2-9]|[1-9][0-9]+)-of-' | head -1 | xargs -r basename)
+        if [ -n "$$M2" ] && [ -f "/models/$$M2" ]; then
+          V2=""
+          P2="$$MMPROJ2_FILE"
+          [ -n "$$P2" ] || P2=$$(ls /models/mmproj-Qwen4*.gguf 2>/dev/null | head -1 | xargs -r basename)
+          [ -n "$$P2" ] && [ -f "/models/$$P2" ] && V2="mmproj = /models/$$P2"
+          cat >> $$P <<EOF
+        [qwen4-35b-a3b]
+        model = /models/$$M2
+        ctx-size = $$CTX_SIZE2
+        n-cpu-moe = $$N_CPU_MOE2
+        ubatch-size = $$UBATCH2
+        batch-size = $$(BATCH_OF "$$UBATCH2")
+        $$V2
+        EOF
+          echo "[qwen36] qwen4-35b-a3b: $$M2, --n-cpu-moe $$N_CPU_MOE2, контекст $$CTX_SIZE2, зір: $${V2:-вимкнено}"
+        fi
+        # Свої додаткові моделі: файл kru-models.ini поруч із .gguf (такі самі секції [назва] model = /models/….gguf)
+        [ -f /models/kru-models.ini ] && sed 's/^[[:space:]]*//' /models/kru-models.ini >> $$P
+        exec /app/llama-server --models-preset $$P --models-max 1 --host 0.0.0.0 --port 8080
+        # Щоб вимкнути «міркування» (швидше, але простіше відповіді), додай у секцію [*] вище:
+        #   chat-template-kwargs = {"enable_thinking": false}
     deploy:
       resources:
         reservations:
@@ -70,14 +118,14 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
-    # Ваги «експертів» (~15–17 ГБ) живуть у RAM — ліміт має бути з запасом
-    mem_limit: ${MEM_LIMIT:-26g}
+    # Ваги «експертів» (~15–17 ГБ; у Qwen4 ~26 ГБ) живуть у RAM — ліміт має бути з запасом
+    mem_limit: ${MEM_LIMIT:-30g}
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:8080/health"]
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/models"]
       interval: 15s
       timeout: 5s
       retries: 40

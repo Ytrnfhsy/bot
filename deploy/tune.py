@@ -31,6 +31,7 @@ ENV_FILE = HERE / "qwen36" / ".env"
 REPORT = HERE / "qwen36" / "tune-report.txt"
 URL = "http://127.0.0.1:8085"
 CONTAINER = "qwen36"
+ALIAS = "qwen3.6-35b-a3b"  # id основної моделі в пресеті router (qwen36/docker-compose.yml)
 
 PROMPT_TOKENS = 4000  # скільки читає агент за крок (результати інструментів, історія)
 GEN_TOKENS = 300  # скільки пише
@@ -104,10 +105,19 @@ class Runner:
         except (ValueError, IndexError):
             return -1
 
+    def _model_state(self) -> str:
+        """llama-server у режимі router: стан основної моделі (loaded / loading / unloaded / failed)."""
+        for m in self._http("/models", timeout=5).get("data", []):
+            if m.get("id") == ALIAS:
+                st = m.get("status") or {}
+                return "failed" if st.get("failed") else str(st.get("value", ""))
+        return ""
+
     def start(self, t: Trial) -> str:
         """'' — запустилась; інакше причина невдачі."""
         env = {"N_CPU_MOE": str(t.ncm), "CTX_SIZE": str(t.ctx), "UBATCH": str(t.ubatch)}
         self._compose("up", "-d", "--force-recreate", "qwen36", env=env)
+        loading = False
         deadline = time.time() + self.timeout
         while time.time() < deadline:
             status, restarts = self._inspect()
@@ -115,8 +125,16 @@ class Runner:
                 logs = self._logs()
                 return "не вмістилась у VRAM" if any(m in logs for m in OOM_MARKERS) else f"не запустилась ({status})"
             try:
-                if self._http("/health", timeout=5).get("status") == "ok":
+                if not loading:
+                    self._http("/models", timeout=5)  # router піднявся → просимо завантажити основну модель
+                    self._http("/models/load", {"model": ALIAS}, timeout=30)
+                    loading = True
+                state = self._model_state()
+                if state == "loaded":
                     return ""
+                if state == "failed":
+                    logs = self._logs()
+                    return "не вмістилась у VRAM" if any(m in logs for m in OOM_MARKERS) else "не завантажилась"
             except (urllib.error.URLError, OSError, ValueError):
                 pass
             time.sleep(3)
@@ -124,9 +142,9 @@ class Runner:
 
     def bench(self, t: Trial) -> None:
         filler = ("The agent reads tool results, web pages and files, then writes a clear answer. " * 600)
-        self._http("/completion", {"prompt": "Hello", "n_predict": 8, "cache_prompt": False})  # прогрів
+        self._http("/completion", {"model": ALIAS, "prompt": "Hello", "n_predict": 8, "cache_prompt": False})  # прогрів
         res = self._http("/completion", {
-            "prompt": filler[: PROMPT_TOKENS * 4] + "\nSummarize the text above in detail:",
+            "model": ALIAS, "prompt": filler[: PROMPT_TOKENS * 4] + "\nSummarize the text above in detail:",
             "n_predict": GEN_TOKENS, "cache_prompt": False, "temperature": 0.6, "ignore_eos": True,
         })
         timings = res.get("timings") or {}
