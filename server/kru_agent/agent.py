@@ -288,6 +288,7 @@ class Agent:
         # ще не перевіряли (не 0: time.monotonic() — час від увімкнення машини, одразу після старту він < 30 с)
         self._vision_checked = float("-inf")
         self._ctx_size: int | None = None  # розмір контексту моделі (з /props llama-server), питаємо раз
+        self._history_cfg = config.max_history_chars  # скільки історії дозволив користувач (KRU_MAX_HISTORY_CHARS)
         self._ctx_by_session: dict[str, tuple[int, int]] = {}  # чат → (зайнято, всього) після останнього кроку
         self._session_locks: dict[str, asyncio.Lock] = {}
         self.voice = Voice(config)
@@ -321,12 +322,28 @@ class Agent:
         self._ctx_size = None
         self._ctx_by_session.clear()
         self._vision_checked = float("-inf")
+        await self.ensure_context()
         try:
             self._model_file.write_text(model + "\n", encoding="utf-8")
         except OSError:
             log.warning("Не вдалось зберегти вибір моделі у %s", self._model_file)
         await self.refresh_vision(force=True)
         log.info("Модель: %s", model)
+
+    CHARS_PER_TOKEN = 1.8  # ~символів історії на токен (українська); решта контексту — промпт і результати інструментів
+
+    async def ensure_context(self) -> int:
+        """Розмір контексту поточної моделі (раз, з /props) і підгонка бюджету історії під нього: в іншої моделі
+        контекст може бути меншим — тоді довга розмова не влізла б. Більше, ніж дозволив користувач, не стає."""
+        if self._ctx_size is None:
+            probe = getattr(self.llm, "context_size", None)
+            try:
+                self._ctx_size = (await probe() if probe else None) or 0
+            except Exception:  # noqa: BLE001 — індикатор і бюджет не мають ламати задачу
+                self._ctx_size = 0
+        if self._ctx_size:
+            self.config.max_history_chars = min(self._history_cfg, int(self._ctx_size * self.CHARS_PER_TOKEN))
+        return self._ctx_size
 
     def make_context(self, user: User | None = None) -> ToolContext:
         """Контекст задачі конкретного користувача: його тека, пам'ять і дозволені інструменти."""
@@ -871,13 +888,7 @@ class Agent:
             used = int(st.get("prompt_eval_count") or 0) + int(st.get("eval_count") or 0)
         if used <= 0:
             return
-        if self._ctx_size is None:
-            probe = getattr(self.llm, "context_size", None)
-            try:
-                self._ctx_size = (await probe() if probe else None) or 0
-            except Exception:  # noqa: BLE001 — індикатор не має ламати задачу
-                self._ctx_size = 0
-        if not self._ctx_size:
+        if not await self.ensure_context():
             return
         self._ctx_by_session[f"{turn.ctx.owner}:{turn.session_id}"] = (used, self._ctx_size)
         await emit({"type": "context", "used": used, "max": self._ctx_size})

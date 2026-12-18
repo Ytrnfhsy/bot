@@ -500,6 +500,7 @@ class Connection:
     async def serve(self) -> None:
         cfg = self.agent.config
         vision = await self.agent.refresh_vision(force=True)
+        await self.agent.ensure_context()
         await self.agent.voice.refresh_voices()
         await self.send({"type": "hello", "name": cfg.agent_name, "model": cfg.model, "version": __version__,
                          "vision": vision, "user": self.user.name, "role": self.user.role,
