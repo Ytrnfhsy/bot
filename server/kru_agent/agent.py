@@ -265,6 +265,18 @@ class Turn:
                                                            "answer": 0, "started": time.monotonic()})
 
 
+def pick_model(arg: str, models: list[str]) -> tuple[str | None, str]:
+    """Назва моделі з команди «/model qwen4»: точний id або унікальна частина. → (id, "") чи (None, що не так)."""
+    q = arg.strip().lower()
+    exact = [m for m in models if m.lower() == q]
+    part = exact or [m for m in models if q and q in m.lower()]
+    if len(part) == 1:
+        return part[0], ""
+    names = ", ".join(models) or "—"
+    return None, (f"Не знайшов моделі «{arg}». Є: {names}" if not part else
+                  f"«{arg}» підходить до кількох: {', '.join(part)}. Напиши точніше.")
+
+
 class Agent:
     def __init__(
         self,
@@ -308,6 +320,43 @@ class Agent:
         probe = getattr(self.llm, "available_models", None)
         info = await probe() if probe else {"switchable": False, "models": []}
         return {"current": self.llm.model, **info}
+
+    async def model_menu(self) -> str:
+        """Текст для /model без аргументів: які моделі є, яка зараз, як перемкнутись."""
+        info = await self.available_models()
+        states = {"loaded": "в пам'яті", "loading": "завантажується", "failed": "помилка"}
+        rows = []
+        for m in info["models"]:
+            mark = "✅" if m["id"] == info["current"] else "○"
+            st = states.get(m.get("status") or "", "")
+            rows.append(f"{mark} {m['id']}" + (f" — {st}" if st else "") + ("  ← зараз" if m["id"] == info["current"] else ""))
+        hint = ("Перемкнути: /model <назва або її частина>, наприклад /model qwen4" if info.get("switchable")
+                else "Перемикання недоступне: llama-server запущено без режиму router (README, 1.1).")
+        return "Моделі:\n" + "\n".join(rows) + "\n" + hint
+
+    async def model_command(self, arg: str, *, admin: bool = True, busy: bool = False) -> str:
+        """/model [назва] для текстових каналів (Telegram, CLI): без назви — список, з назвою — перемкнутись
+        (чекає завершення завантаження: велика модель — до кількох хвилин). → текст відповіді."""
+        if not arg.strip():
+            return await self.model_menu()
+        info = await self.available_models()
+        if not info.get("switchable"):
+            return await self.model_menu()
+        target, err = pick_model(arg, [m["id"] for m in info["models"]])
+        if target is None:
+            return err
+        if target == info["current"]:
+            return f"Модель {target} уже обрана."
+        if not admin:
+            return "Перемикати модель може лише адміністратор."
+        if busy:
+            return "Зараз виконується задача — дочекайся її кінця або зупини."
+        try:
+            await self.switch_model(target)
+        except Exception as e:  # noqa: BLE001
+            return f"Не вдалося перемкнути на {target}: {e}"
+        eye = "бачить зображення" if self.vision else "лише текст"
+        return f"✅ Модель: {target} ({eye}). Нові відповіді — вже від неї."
 
     async def switch_model(self, model: str, on_state: Any = None) -> None:
         """Перемкнутись на іншу модель (router llama-server сам вивантажить стару й завантажить нову).

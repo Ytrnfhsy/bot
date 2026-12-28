@@ -26,6 +26,7 @@ HELP = (
     f"/open N — відкрити чат №N зі списку, /rename назва — перейменувати поточний, /delete N — видалити,\n"
     f"/export [файл.md] — експорт у Markdown, /get шлях — завантажити файл від агента в поточну теку,\n"
     f"/retry — виконати останню задачу заново (попередня відповідь прибирається),\n"
+    f"/model [назва] — які є моделі й перемкнутись на іншу (наприклад /model qwen4),\n"
     f"/exit — вийти, Ctrl+C — скасувати поточну задачу{RESET}"
 )
 
@@ -116,6 +117,15 @@ class Printer:
         elif t == "status" and ev.get("state") == "summarizing":
             self._end_stream()
             print(f"{DIM}🗜 Стискаю довгу розмову в підсумок…{RESET}")
+        elif t == "models":
+            cur = ev.get("current")
+            rows = [f"{'✅' if m['id'] == cur else '○'} {m['id']}" + (f" — {m['status']}" if m.get("status") else "")
+                    for m in ev.get("models", [])]
+            hint = "/model <назва> — перемкнутись" if ev.get("switchable") else "перемикання недоступне"
+            print(f"{DIM}Моделі:\n" + "\n".join(rows) + f"\n{hint}{RESET}")
+        elif t == "model":
+            note = {"loading": "🔄 завантажую…", "ready": "✅ готова", "error": f"⚠ {ev.get('message', 'помилка')}"}
+            print(f"{DIM}Модель {ev.get('model', '')}: {note.get(ev.get('state'), ev.get('state'))}{RESET}")
         elif t == "plan":
             self._end_stream()
             marks = {"pending": "☐", "in_progress": "⏳", "done": "✅", "skipped": "➖"}
@@ -264,6 +274,10 @@ async def _local_chat(cfg: Config, args: argparse.Namespace, once: str | None) -
                 printer.session = new_session_id()
                 print(f"{DIM}Новий чат (попередній збережено){RESET}")
                 continue
+            if text.split(None, 1)[:1] == ["/model"]:
+                arg = text.split(None, 1)[1] if " " in text else ""
+                print(f"{DIM}{await agent.model_command(arg)}{RESET}")
+                continue
             if parsed := parse_chat_command(text, printer):
                 msg, printer.export_path = parsed
                 for ev in run_chat_command_locally(agent, msg):
@@ -373,6 +387,10 @@ async def _remote_session(url: str, token: str, args: argparse.Namespace, once: 
                 if text in {"/new", "/reset"}:
                     printer.session = new_session_id()
                     print(f"{DIM}Новий чат (попередній збережено){RESET}")
+                    continue
+                if text.split(None, 1)[:1] == ["/model"]:
+                    await ws.send(json.dumps({"type": "task", "text": text, "session_id": printer.session}))
+                    await asyncio.sleep(0.3)  # відповідь і події model надрукує reader
                     continue
                 if text.startswith("/get "):
                     await ws.send(json.dumps({"type": "file_get", "id": "cli", "path": text[5:].strip()}))

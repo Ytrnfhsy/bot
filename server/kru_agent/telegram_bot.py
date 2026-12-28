@@ -37,7 +37,7 @@ ACTIVITY = {
 }
 HELP = (
     "Я {name} — твій агент. Просто пиши задачу, як у персонажі на ПК: знайти, порахувати, перекласти, "
-    "нагадати…\n\nФото, файли й голосові теж можна надсилати.\n\n/new — новий чат\n/stop — зупинити задачу\n/retry — виконати останню задачу заново\n/help — довідка"
+    "нагадати…\n\nФото, файли й голосові теж можна надсилати.\n\n/new — новий чат\n/model — моделі й перемикання\n/stop — зупинити задачу\n/retry — виконати останню задачу заново\n/help — довідка"
 )
 
 
@@ -198,6 +198,18 @@ class TelegramGateway:
         if cmd == "/new":
             self.agent.storage.set_telegram_session(owner, self._new_session())
             return await self.bot.send(chat_id, "📝 Новий чат. Попередній збережено — його видно в «Усі чати».")
+        if cmd == "/model":
+            arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+            busy = bool(self.hub.get(owner)) or bool(self.hub.switching)
+            if arg.strip() and not busy:
+                await self.bot.send(chat_id, "🔄 Перемикаю модель — велика вантажиться до кількох хвилин…")
+            self.hub.switching = self.hub.switching or ("telegram" if arg.strip() and not busy else "")
+            try:
+                reply = await self.agent.model_command(arg, admin=user.role == "admin", busy=busy)
+            finally:
+                if self.hub.switching == "telegram":
+                    self.hub.switching = ""
+            return await self.bot.send(chat_id, reply)
         if cmd == "/stop":
             if rt := self.hub.get(owner):
                 rt.deny_all()
@@ -221,6 +233,8 @@ class TelegramGateway:
             text = (text + "\n" if text else "Подивись, будь ласка:\n") + "\n".join(files)
         if not text:
             return
+        if self.hub.switching:
+            return await self.bot.send(chat_id, "🔄 Модель зараз перемикається — зачекай, поки завантажиться.")
         if busy := self.hub.get(owner):
             what = f"заплановане завдання «{busy.scheduled[:60]}»" if busy.scheduled else "іншу задачу"
             return await self.bot.send(chat_id, f"⏳ Зараз виконую {what}. Зачекай або надішли /stop.")

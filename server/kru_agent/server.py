@@ -364,6 +364,22 @@ class Connection:
         info["switchable"] = bool(info.get("switchable")) and self.user.role == "admin"
         await self.send({"type": "models", **info})
 
+    async def _model_chat(self, arg: str) -> None:
+        """«/model [назва]» у чаті: без назви — список моделей, з назвою — перемикання (події model, як із меню)."""
+        from .agent import pick_model
+
+        info = await self.agent.available_models()
+        if not arg or not info.get("switchable"):
+            await self.send({"type": "final", "text": await self.agent.model_menu()})
+            return
+        target, err = pick_model(arg, [m["id"] for m in info["models"]])
+        if target is None:
+            await self.send({"type": "final", "text": err})
+        elif target == info["current"]:
+            await self.send({"type": "final", "text": f"Модель {target} уже обрана."})
+        else:
+            await self._set_model(target)
+
     async def _set_model(self, model: str) -> None:
         """Перемкнути модель для всього агента (і Telegram теж): лише адмін, лише коли нічого не виконується."""
         if self.user.role != "admin":
@@ -517,7 +533,12 @@ class Connection:
                 if not isinstance(msg, dict):
                     continue  # зіпсоване повідомлення — пропускаємо, а не обриваємо з'єднання
                 kind = msg.get("type")
-                if kind == "task":
+                if kind == "task" and str(msg.get("text", "")).strip().lower().split(None, 1)[:1] == ["/model"]:
+                    arg = str(msg["text"]).strip().split(None, 1)
+                    task = asyncio.create_task(self._model_chat(arg[1] if len(arg) > 1 else ""))
+                    self._bg.add(task)
+                    task.add_done_callback(self._bg.discard)
+                elif kind == "task":
                     text = str(msg.get("text", "")).strip()
                     retry = msg.get("retry") is True
                     if not text and not retry:

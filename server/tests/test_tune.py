@@ -119,3 +119,44 @@ def test_runner_reports_failed_model_load_as_oom(monkeypatch):
         if path == "/models" else {"success": True}))
     t = r.run(tune.Trial(65536, 512, 24))
     assert not t.ok and "VRAM" in t.reason
+
+
+def test_qwen4_profile_writes_its_own_variables_and_keeps_qwen36(tmp_path):
+    """Підбір для Qwen4 пише N_CPU_MOE2/CTX_SIZE2/UBATCH2 і не чіпає налаштувань Qwen3.6 (і навпаки)."""
+    env = tmp_path / ".env"
+    env.write_text("N_CPU_MOE=30\nCTX_SIZE=65536\nUBATCH=512\n")
+    q4 = tune.PROFILES["qwen4"]
+    tune.write_env(tune.Trial(131072, 1024, 28, ok=True, pp=700, tg=30, free_mb=900), env, q4)
+    text = env.read_text()
+    assert "N_CPU_MOE=30" in text and "CTX_SIZE=65536" in text and "UBATCH=512" in text  # Qwen3.6 не змінилась
+    assert "N_CPU_MOE2=28" in text and "CTX_SIZE2=131072" in text and "UBATCH2=1024" in text
+    # повторний підбір замінює, а не множить рядки й коментарі
+    tune.write_env(tune.Trial(65536, 512, 26, ok=True, pp=800, tg=32, free_mb=900), env, q4)
+    text = env.read_text()
+    assert text.count("N_CPU_MOE2=") == 1 and "N_CPU_MOE2=26" in text and text.count("# підібрано") == 1
+    tune.write_env(tune.Trial(65536, 512, 24, ok=True, pp=800, tg=32, free_mb=900), env)  # Qwen3.6
+    text = env.read_text()
+    assert "N_CPU_MOE=24" in text and "N_CPU_MOE2=26" in text and text.count("# підібрано") == 2
+
+
+def test_qwen4_runner_uses_its_alias_and_variables(monkeypatch):
+    r = tune.Runner(timeout=5, profile=tune.PROFILES["qwen4"])
+    seen = {}
+    monkeypatch.setattr(r, "_compose", lambda *a, env=None, **k: seen.update(env or {}))
+    monkeypatch.setattr(r, "_inspect", lambda: ("running", 0))
+    posted = []
+
+    def http(path, payload=None, timeout=600):
+        posted.append((path, payload))
+        if path == "/models":
+            return {"data": [{"id": "qwen4-35b-a3b", "status": {"value": "loaded"}}]}
+        if path == "/models/load":
+            return {"success": True}
+        return {"timings": {"prompt_per_second": 500.0, "predicted_per_second": 20.0}}
+
+    monkeypatch.setattr(r, "_http", http)
+    monkeypatch.setattr(r, "free_vram_mb", lambda: 1500)
+    t = r.run(tune.Trial(65536, 512, 30))
+    assert t.ok and seen == {"N_CPU_MOE2": "30", "CTX_SIZE2": "65536", "UBATCH2": "512"}
+    assert ("/models/load", {"model": "qwen4-35b-a3b"}) in posted
+    assert all(p[1]["model"] == "qwen4-35b-a3b" for p in posted if p[0] == "/completion")

@@ -168,3 +168,34 @@ async def test_photo_is_saved_and_shown_to_model(cfg):
     user_msg = agent.llm.calls[0]["messages"][-1]
     assert user_msg["content"].endswith(f"uploads/{saved[0].name}") or f"uploads/{saved[0].name}" in user_msg["content"]
     assert user_msg.get("images") and bot.texts()[-1] == "Синій прямокутник"
+
+
+class SwitchLLM(FakeLLM):
+    model = "a"
+
+    async def available_models(self):
+        return {"switchable": True, "models": [{"id": "a", "status": "loaded"}, {"id": "b", "status": "unloaded"}]}
+
+    async def load_model(self, model, on_state=None):
+        return None
+
+
+def test_model_command(cfg):
+    agent = Agent(cfg, llm=SwitchLLM([]))
+    bot = FakeBot()
+    gw = TelegramGateway(agent, TaskHub(), UserStore(cfg), bot=bot)
+    agent.storage.set_telegram_chat("owner", CHAT)
+
+    async def run():
+        await gw.handle(msg("/model"))
+        assert "✅ a" in bot.texts()[-1] and "○ b" in bot.texts()[-1]
+        await gw.handle(msg("/model b"))
+        assert "Перемикаю" in bot.texts()[-2] and "✅ Модель: b" in bot.texts()[-1]
+        assert agent.llm.model == "b" and not gw.hub.switching
+        await gw.handle(msg("/model nope"))
+        assert "Не знайшов" in bot.texts()[-1]
+        gw.hub.switching = "x"  # хтось уже перемикає — звичайні задачі чекають
+        await gw.handle(msg("привіт"))
+        assert "перемикається" in bot.texts()[-1]
+
+    asyncio.run(run())

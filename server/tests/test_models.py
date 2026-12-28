@@ -181,3 +181,31 @@ def test_history_budget_follows_model_context(cfg, monkeypatch):
         assert cfg.max_history_chars == 117964  # не більше, ніж дозволив користувач
 
     asyncio.run(run())
+
+
+def test_pick_model_by_part_of_name():
+    from kru_agent.agent import pick_model
+
+    ids = ["qwen3.6-35b-a3b", "qwen4-35b-a3b"]
+    assert pick_model("qwen4", ids) == ("qwen4-35b-a3b", "")
+    assert pick_model("3.6", ids) == ("qwen3.6-35b-a3b", "")
+    assert pick_model("QWEN4-35B-A3B", ids)[0] == "qwen4-35b-a3b"
+    assert pick_model("35b", ids)[0] is None and "кількох" in pick_model("35b", ids)[1]
+    assert pick_model("llama", ids)[0] is None and "Є:" in pick_model("llama", ids)[1]
+
+
+def test_ws_slash_model_in_chat(cfg):
+    """«/model» у чаті: список; «/model b» — перемикання (події model), поточну — лише повідомлення."""
+    client, agent = _ws_client(cfg)
+    with client, client.websocket_connect("/ws?token=secret") as ws:
+        ws.receive_json()  # hello
+        ws.send_json({"type": "task", "text": "/model"})
+        ev = ws.receive_json()
+        assert ev["type"] == "final" and "✅ a" in ev["text"] and "○ b" in ev["text"] and "/model" in ev["text"]
+        ws.send_json({"type": "task", "text": "/model b"})
+        assert ws.receive_json() == {"type": "model", "model": "b", "state": "loading"}
+        assert ws.receive_json()["state"] == "ready" and agent.llm.model == "b"
+        ws.send_json({"type": "task", "text": "/model b"})
+        assert "уже обрана" in ws.receive_json()["text"]
+        ws.send_json({"type": "task", "text": "/model xyz"})
+        assert "Не знайшов" in ws.receive_json()["text"]
