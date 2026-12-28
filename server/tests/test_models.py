@@ -106,7 +106,7 @@ def test_agent_switch_model_resets_everything_model_bound(cfg, monkeypatch):
             pass
         assert router.loads == ["qwen4-35b-a3b"] and states[-1] == "loaded"
         assert agent.llm.model == cfg.model == "qwen4-35b-a3b"
-        assert agent._ctx_size is None and not agent._ctx_by_session
+        assert agent._ctx_size == 32768 and not agent._ctx_by_session  # контекст нової моделі вже відомий
         assert agent.vision is False  # у Qwen4 немає mmproj — зір вимкнено
         assert (cfg.data_dir / "model.txt").read_text().strip() == "qwen4-35b-a3b"
         try:
@@ -161,3 +161,23 @@ def test_ws_models_and_set_model(cfg):
         assert ev["state"] == "error" and "не завантажилась" in ev["message"] and ev["model"] == "b"
         ws.send_json({"type": "ping"})
         assert ws.receive_json()["type"] == "pong"
+
+
+def test_history_budget_follows_model_context(cfg, monkeypatch):
+    """У Qwen4 контекст менший → бюджет історії стискається; назад на велику модель — до значення користувача."""
+    async def fast_sleep(_):
+        return None
+
+    monkeypatch.setattr("kru_agent.llm.asyncio.sleep", fast_sleep)
+    cfg.max_history_chars = 117964  # під контекст 65536 (як ставить model.sh: CTX × 1.8)
+    router = FakeRouter()
+
+    async def run():
+        agent = Agent(cfg, llm=_client(router))
+        assert await agent.ensure_context() == 65536 and cfg.max_history_chars == 117964
+        await agent.switch_model("qwen4-35b-a3b")
+        assert agent._ctx_size == 32768 and cfg.max_history_chars == int(32768 * 1.8)
+        await agent.switch_model("qwen3.6-35b-a3b")
+        assert cfg.max_history_chars == 117964  # не більше, ніж дозволив користувач
+
+    asyncio.run(run())
