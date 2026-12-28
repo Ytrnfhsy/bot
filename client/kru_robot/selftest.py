@@ -861,9 +861,10 @@ def run_selftest(app: QApplication, report_path: str) -> int:
         команди під ним; Кру чорний і «програмує»; назад до світлої — термінал зникає."""
         import json as _json
 
-        theme = win.settings.theme
+        theme, on_code = win.settings.theme, win.settings.hacker_on_code
         term = win.panel.terminal
         try:
+            win.settings.hacker_on_code = True
             win.settings.theme = "hacker"
             win.apply_theme()
             need("#00FF66" in win.panel.styleSheet() and win.robot.hacker, "тема не застосувалась")
@@ -889,21 +890,23 @@ def run_selftest(app: QApplication, report_path: str) -> int:
             need(term.plain().endswith("▶ python\nprint(2 + 2)\n"), f"цілий виклик: {term.plain()[-60:]!r}")
             win.on_event({"type": "status", "state": "idle"})
             need(not win.robot.coding, "Кру «програмує» й після кінця задачі")
-            # «авто»: світлий, доки агент не почне програмувати; тоді — хакерський, після задачі — назад
-            win.settings.theme = "auto"
+            # світла основа + «хакерський вигляд, коли програмує»: світла, доки агент не почне програмувати;
+            # тоді — хакерська, після задачі — назад
+            win.settings.theme = "light"
             win._end_coding_look()
-            need(win.panel.theme == "light" and not win.robot.hacker, "авто без коду — не світла")
+            need(win.panel.theme == "light" and not win.robot.hacker, "без коду — не світла")
             win.on_event({"type": "status", "state": "thinking", "step": 1})
             win.on_event({"type": "tool_stream", "index": 0, "name": "run_python", "delta": '{"code": "print(1)'})
-            need(win.panel.theme == "hacker" and win.robot.hacker and win.robot.coding, "авто не потемніло на коді")
-            need(term.plain().endswith("▶ python\nprint(1)"), f"авто: код у терміналі: {term.plain()[-40:]!r}")
+            need(win.panel.theme == "hacker" and win.robot.hacker and win.robot.coding, "не потемніло на коді")
+            need(term.plain().endswith("▶ python\nprint(1)"), f"код у терміналі: {term.plain()[-40:]!r}")
             win.on_event({"type": "status", "state": "idle"})
-            need(win.panel.theme == "hacker" and win._coding_off.isActive(), "авто сховалось, не давши дочитати")
+            need(win.panel.theme == "hacker" and win._coding_off.isActive(), "сховалось, не давши дочитати")
             win._coding_off.stop()
             win._end_coding_look()
             need(win.panel.theme == "light" and not win.robot.hacker and not term.isVisibleTo(win.panel),
-                 "авто не повернулось до світлої")
+                 "не повернулось до світлої")
         finally:
+            win.settings.hacker_on_code = on_code
             win.settings.theme = theme
             win._coding_off.stop()
             win._coding_look = False
@@ -1087,9 +1090,11 @@ def run_selftest(app: QApplication, report_path: str) -> int:
 
     def dark_theme_check():
         """Темна тема — окрема від хакерської: темний чат без зеленого й моноширинного шрифту, без «терміналу»;
-        Кру не чорніє; навіть коли агент програмує, тема лишається темною (а не хакерською)."""
-        theme = win.settings.theme
+        Кру не чорніє. Хакерський вигляд під час програмування вмикається й поверх темної (і повертається до
+        темної), а вимикач (меню й налаштування) його скасовує — навіть посеред програмування."""
+        theme, on_code = win.settings.theme, win.settings.hacker_on_code
         try:
+            win.settings.hacker_on_code = False  # спершу — без хакерського вигляду
             win.settings.theme = "dark"
             win.apply_theme()
             css = win.panel.styleSheet()
@@ -1100,16 +1105,34 @@ def run_selftest(app: QApplication, report_path: str) -> int:
             win.on_event({"type": "status", "state": "thinking", "step": 1})
             win.on_event({"type": "tool_stream", "index": 0, "name": "run_python", "delta": '{"code": "print(1)'})
             need(win.panel.theme == "dark" and not win.robot.hacker and not win.panel.terminal.isVisibleTo(win.panel),
-                 "під час програмування темна тема стала хакерською")
+                 "із вимкненим вимикачем темна тема стала хакерською")
             win.on_event({"type": "status", "state": "idle"})
             win._coding_off.stop()
             win._end_coding_look()
+            # вимикач увімкнено: під час програмування — хакерська поверх темної, потім назад до темної
+            win.set_hacker_on_code(True)
+            need(win.act_hacker_code.isChecked() and win.settings.hacker_on_code, "вимикач у меню не синхронний")
+            win.on_event({"type": "status", "state": "thinking", "step": 1})
+            win.on_event({"type": "tool_stream", "index": 0, "name": "run_python", "delta": '{"code": "print(2)'})
+            need(win.panel.theme == "hacker" and win.robot.hacker, "поверх темної хакерська не ввімкнулась")
+            win.set_hacker_on_code(False)  # вимкнули посеред програмування — одразу назад до темної
+            need(win.panel.theme == "dark" and not win.robot.hacker and not win.act_hacker_code.isChecked(),
+                 "вимикач не скасував хакерський вигляд посеред програмування")
+            win.on_event({"type": "tool_stream", "index": 0, "name": "run_python", "delta": ' + 1)"}'})
+            need(win.panel.theme == "dark", "хакерський вигляд повернувся попри вимкнений вимикач")
+            win.set_hacker_on_code(True)
+            win.on_event({"type": "status", "state": "idle"})
+            win._coding_off.stop()
+            win._end_coding_look()
+            need(win.panel.theme == "dark" and not win.robot.hacker, "після програмування — не назад до темної")
             win.panel.grab()  # малюється без помилок
             need(win.panel.USER_BUBBLE == "#2A3A58", win.panel.USER_BUBBLE)
             win.settings.theme = "light"
             win.apply_theme()
             need(win.panel.theme == "light" and "rgba(250, 252, 255, 245)" in win.panel.styleSheet(), "назад до світлої")
         finally:
+            win.settings.hacker_on_code = on_code
+            win.act_hacker_code.setChecked(on_code)
             win.settings.theme = theme
             win._coding_off.stop()
             win._coding_look = False
@@ -1117,6 +1140,30 @@ def run_selftest(app: QApplication, report_path: str) -> int:
         return "ok"
 
     check("dark_theme", dark_theme_check)
+
+    def theme_migration_check():
+        """Налаштування зі старою темою «auto» (світла + хакерська під час коду) → «light», вимикач увімкнено."""
+        import json as _json
+        import tempfile
+        from pathlib import Path as _P
+
+        from . import settings as S
+
+        orig = S.config_path
+        with tempfile.TemporaryDirectory() as tmp:
+            S.config_path = lambda: _P(tmp) / "c.json"
+            try:
+                for old, want in (("auto", "light"), ("dark", "dark"), ("hacker", "hacker"), ("світла", "light")):
+                    (_P(tmp) / "c.json").write_text(_json.dumps({"theme": old}), encoding="utf-8")
+                    loaded = S.Settings.load()
+                    need(loaded.theme == want and loaded.hacker_on_code, f"{old!r} → {loaded.theme!r}")
+                (_P(tmp) / "c.json").write_text(_json.dumps({"theme": "dark", "hacker_on_code": False}), encoding="utf-8")
+                need(not S.Settings.load().hacker_on_code, "вимкнений вимикач не зберігся")
+            finally:
+                S.config_path = orig
+        return "ok"
+
+    check("theme_migration", theme_migration_check)
 
     def vad_check():
         """Детектор голосу: модель із пакета вантажиться; гул, шум і клацання — не мова; запис закінчується,
