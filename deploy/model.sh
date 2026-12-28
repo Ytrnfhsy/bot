@@ -72,8 +72,22 @@ for m in json.load(sys.stdin).get("data", []):
 }
 
 load_model() {  # load_model ID — завантажити модель у VRAM/RAM і дочекатись (велика — до кількох хвилин)
-  curl -sf -X POST "${LLM_URL}/models/load" -H 'Content-Type: application/json' \
-    -d "{\"model\": \"$1\"}" >/dev/null || { echo "Не вдалось попросити завантажити $1"; return 1; }
+  local st out code
+  st="$(model_state "$1")"
+  if [[ "${st}" == "loaded" ]]; then  # уже в пам'яті: повторне завантаження сервер відхиляє, але воно й не потрібне
+    echo "Модель ${1} уже в пам'яті."
+    return 0
+  fi
+  if [[ "${st}" != "loading" ]]; then
+    out="$(curl -s -w '\n%{http_code}' -X POST "${LLM_URL}/models/load" -H 'Content-Type: application/json' \
+      -d "{\"model\": \"$1\"}")" || out=$'\n000'
+    code="${out##*$'\n'}"
+    if [[ "${code}" != 2* ]]; then
+      if [[ "$(model_state "$1")" == "loaded" ]]; then echo "Модель ${1} уже в пам'яті."; return 0; fi
+      echo "Не вдалось попросити завантажити $1: HTTP ${code} ${out%$'\n'*}" | cut -c1-300
+      return 1
+    fi
+  fi
   echo -n "Завантажую ${1} (це може тривати кілька хвилин)"
   for _ in $(seq 1 240); do
     case "$(model_state "$1")" in

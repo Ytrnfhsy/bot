@@ -209,3 +209,27 @@ def test_ws_slash_model_in_chat(cfg):
         assert "уже обрана" in ws.receive_json()["text"]
         ws.send_json({"type": "task", "text": "/model xyz"})
         assert "Не знайшов" in ws.receive_json()["text"]
+
+
+def test_loading_already_loaded_model_is_not_an_error(monkeypatch):
+    """Модель, що вже в пам'яті, повторно не просимо: сервер відхиляє такий запит, а він і не потрібен."""
+    async def fast_sleep(_):
+        return None
+
+    monkeypatch.setattr("kru_agent.llm.asyncio.sleep", fast_sleep)
+    router = FakeRouter(loaded="qwen4-35b-a3b")
+
+    async def run():
+        c = _client(router)
+        states = []
+
+        async def on_state(st):
+            states.append(st)
+
+        await c.load_model("qwen4-35b-a3b", on_state)
+        assert router.loads == [] and states == ["loaded"]  # POST /models/load не надсилався
+        router.status["qwen4-35b-a3b"] = "loading"
+        await c.load_model("qwen4-35b-a3b")  # вже вантажиться — лише чекаємо
+        assert router.loads == []
+
+    asyncio.run(run())

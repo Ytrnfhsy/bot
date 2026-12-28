@@ -260,9 +260,15 @@ class OpenAICompatClient:
     async def load_model(self, model: str, on_state: Any = None, timeout: float = 900.0) -> None:
         """Router: POST /models/load і чекаємо, поки модель стане loaded (великі моделі вантажаться хвилину-дві).
         on_state(status) — для показу «завантажується…». Помилка завантаження → OllamaError."""
-        r = await self._client.post(f"{self._root}/models/load", json={"model": model}, timeout=30)
-        if r.status_code >= 400:
-            raise OllamaError(f"не вдалось завантажити {model}: HTTP {r.status_code} {r.text[:300]}")
+        cur = next((m for m in (await self.available_models())["models"] if m["id"] == model), None)
+        if cur and cur["status"] == "loaded":  # уже в пам'яті: повторне завантаження сервер відхиляє, а воно й не потрібне
+            if on_state:
+                await on_state("loaded")
+            return
+        if not cur or cur["status"] != "loading":
+            r = await self._client.post(f"{self._root}/models/load", json={"model": model}, timeout=30)
+            if r.status_code >= 400:
+                raise OllamaError(f"не вдалось завантажити {model}: HTTP {r.status_code} {r.text[:300]}")
         deadline = time.monotonic() + timeout
         last = ""
         while time.monotonic() < deadline:
