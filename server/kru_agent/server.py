@@ -131,6 +131,7 @@ def create_app(config: Config | None = None, agent: Agent | None = None) -> Fast
             app.state.telegram.start()
             log.info("Telegram-бот слухає повідомлення")
         health = await app.state.agent.llm.health()
+        await app.state.agent.reconcile_model()
         if not health.get("ok"):
             log.warning("LLM-сервер недоступний: %s", health.get("error"))
         elif not health.get("model_present"):
@@ -515,6 +516,7 @@ class Connection:
 
     async def serve(self) -> None:
         cfg = self.agent.config
+        await self.agent.reconcile_model()
         vision = await self.agent.refresh_vision(force=True)
         await self.agent.ensure_context()
         await self.agent.voice.refresh_voices()
