@@ -44,7 +44,8 @@ services:
       MMPROJ2_FILE: ${MMPROJ2_FILE:-}
       # Ядро ~24.7 ГБ (шари «експертів») + таблиця Engram (друга частина файлу, ~11.5 ГБ): її рядки читаються
       # рідко й живуть у звичайній RAM (-ot per_layer_token_embd=CPU), VRAM вона не їсть. «out of memory» → збільш N_CPU_MOE2.
-      N_CPU_MOE2: ${N_CPU_MOE2:-30}
+      # Порожньо — автоматично: 30 без зору, 34 із зором (візуальний модуль ~0.9 ГБ VRAM; з 30 він не вміщається).
+      N_CPU_MOE2: ${N_CPU_MOE2:-}
       CTX_SIZE2: ${CTX_SIZE2:-65536}
       UBATCH2: ${UBATCH2:-512}
       # Необов'язково (на свій розсуд, перевір за логом): LAZY2 — режим --lazy-mode (читання таблиці з диска за потреби;
@@ -102,6 +103,8 @@ services:
           P2="$$MMPROJ2_FILE"
           [ -n "$$P2" ] || P2=$$(ls /models/mmproj-Qwen4*.gguf 2>/dev/null | head -1 | xargs -r basename)
           [ -n "$$P2" ] && [ -f "/models/$$P2" ] && V2="mmproj = /models/$$P2"
+          NCM2="$${N_CPU_MOE2:-30}"
+          [ -n "$$V2" ] && NCM2="$${N_CPU_MOE2:-34}"
           X2=""
           [ -n "$$LAZY2" ] && X2="lazy-mode = $$LAZY2
         "
@@ -111,7 +114,7 @@ services:
         [qwen4-35b-a3b]
         model = /models/$$M2
         ctx-size = $$CTX_SIZE2
-        n-cpu-moe = $$N_CPU_MOE2
+        n-cpu-moe = $$NCM2
         ubatch-size = $$UBATCH2
         batch-size = $$(BATCH_OF "$$UBATCH2")
         override-tensor = per_layer_token_embd=CPU
@@ -122,7 +125,7 @@ services:
         $$V2
         $$X2
         EOF
-          echo "[qwen36] qwen4-35b-a3b: $$M2, --n-cpu-moe $$N_CPU_MOE2, контекст $$CTX_SIZE2, зір: $${V2:-вимкнено}"
+          echo "[qwen36] qwen4-35b-a3b: $$M2, --n-cpu-moe $$NCM2, контекст $$CTX_SIZE2, зір: $${V2:-вимкнено}"
         fi
         # Свої додаткові моделі: файл kru-models.ini поруч із .gguf (такі самі секції [назва] model = /models/….gguf)
         [ -f /models/kru-models.ini ] && sed 's/^[[:space:]]*//' /models/kru-models.ini >> $$P
