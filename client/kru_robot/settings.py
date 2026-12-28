@@ -40,8 +40,10 @@ class Settings:
     auto_files: bool = False  # запис файлів у робочій теці агента без запиту (копії — в .kru-backup)
     last_task: str = ""
     font_size: int = 13  # шрифт стрічки чату й поля вводу (Ctrl+колесо, Ctrl+=/−/0)
-    # light | hacker (темна, код наживо в «терміналі», Кру з «дощем» символів) | auto (хакерська, лише поки Кру програмує)
-    theme: str = "auto"
+    # light | dark | hacker (завжди: чорний чат, код наживо в «терміналі», Кру з «дощем» символів)
+    theme: str = "light"
+    # поки Кру програмує, вмикається хакерський вигляд — поверх світлої чи темної теми (і повертається після)
+    hacker_on_code: bool = True
     panel_width: int = 408  # ширина вікна чату (тягнути за край; подвійний клік по краю — як було)
     panel_feed_height: int = 0  # висота стрічки; 0 — під вміст
     voice_reply: str = "voice"  # озвучувати відповіді: off | voice (лише на голосові запити) | always
@@ -65,6 +67,8 @@ class Settings:
                         setattr(s, k, v)
             except (ValueError, OSError):
                 pass
+        if s.theme not in {"light", "dark", "hacker"}:  # у старих версіях була «auto» — це світла + хакерська під час коду
+            s.theme = "light"
         # змінні середовища мають пріоритет (зручно для першого запуску)
         s.server_url = os.environ.get("KRU_SERVER", s.server_url)
         s.token = os.environ.get("KRU_TOKEN", s.token)

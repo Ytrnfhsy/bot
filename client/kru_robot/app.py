@@ -97,6 +97,13 @@ class SettingsDialog(QDialog):
         for key, title in THEMES.items():
             self.theme.addItem(title, key)
         self.theme.setCurrentIndex(max(0, self.theme.findData(s.theme)))
+        self.hacker_code = QCheckBox("Хакерський вигляд, коли Кру програмує")
+        self.hacker_code.setChecked(s.hacker_on_code)
+        self.hacker_code.setToolTip("Поки агент пише чи запускає код, чат і Кру на час задачі стають хакерськими "
+                                    "(код наживо в «терміналі»), а потім вигляд повертається до світлої чи темної теми.\n"
+                                    "Вимкни, якщо хочеш, щоб вигляд лишався незмінним.")
+        self.hacker_code.setEnabled(s.theme != "hacker")  # «хакерська» й так завжди
+        self.theme.currentIndexChanged.connect(lambda: self.hacker_code.setEnabled(self.theme.currentData() != "hacker"))
         self.theme.setToolTip("Темна: звичайний темний вигляд чату, без зеленого й моноширинного шрифту.\n"
                               "Хакерська: темний чат моноширинним шрифтом, код, який пише агент, — наживо в "
                               "«терміналі», а сам Кру чорний із символами, що падають, як у cmatrix")
@@ -166,6 +173,7 @@ class SettingsDialog(QDialog):
         form.addRow("Розмір:", self.scale)
         form.addRow("Шрифт чату:", self.font_px)
         form.addRow("Тема:", self.theme)
+        form.addRow("", self.hacker_code)
         form.addRow("Відповідати голосом:", self.voice_reply)
         form.addRow("Гучність голосу:", self.voice_volume)
         form.addRow("Голос і звучання:", voice_row)
@@ -242,7 +250,7 @@ TOOL_ACTIVITY = {
 THINK_VALUE = {"on": True, "off": False}  # auto → "auto" (сервер вирішує сам)
 THINK_MODES = {"auto": "авто — лише складні задачі (швидко)", "on": "завжди (розумніше, повільніше)",
                "off": "ніколи (найшвидше)"}
-THEMES = {"auto": "авто — темніє, коли Кру програмує", "light": "світла", "dark": "темна",
+THEMES = {"light": "світла", "dark": "темна",
           "hacker": "хакерська — завжди темна, код наживо, Кру-матриця"}
 CODING_LINGER_MS = 8000  # стільки ще тримати хакерський вигляд після кінця задачі (дочитати вивід у терміналі)
 CODE_TOOLS = {"write_file", "edit_file", "run_python", "run_shell", "ssh_run"}
@@ -288,7 +296,7 @@ class RobotWindow(QWidget):
         self.setWindowTitle("Kru")
 
         self.robot = RobotWidget(settings.scale, self)
-        self._coding_look = False  # тема «авто»: агент саме програмує — хакерський вигляд
+        self._coding_look = False  # агент саме програмує (і ще трохи після) — хакерський вигляд, якщо не вимкнено
         self._coding_off = QTimer(self, singleShot=True, interval=CODING_LINGER_MS)
         self._coding_off.timeout.connect(self._end_coding_look)
         lay = QVBoxLayout(self)
@@ -442,6 +450,10 @@ class RobotWindow(QWidget):
         self.act_thinking.setChecked(self.settings.show_thinking)
         self.act_thinking.toggled.connect(self.set_show_thinking)
         self.menu.addAction(self.act_thinking)
+        self.act_hacker_code = QAction(menu_icon("settings"), "Хакерський вигляд, коли Кру програмує", self, checkable=True)
+        self.act_hacker_code.setChecked(self.settings.hacker_on_code)
+        self.act_hacker_code.toggled.connect(self.set_hacker_on_code)
+        self.menu.addAction(self.act_hacker_code)
         self.menu_model = self.menu.addMenu(menu_icon("settings"), "Модель")
         self.menu_model.aboutToShow.connect(self._ask_models)
         self._models: dict = {}
@@ -537,6 +549,15 @@ class RobotWindow(QWidget):
         user = f" · {self._hello_user}" if self._hello_user and self._hello_user != "owner" else ""
         self.panel.set_status(f"{self._hello_name} · підключено · {str(model).split('/')[-1]}{eye}{mic}{user}", True)
 
+    def set_hacker_on_code(self, on: bool) -> None:
+        """Вимикач «Хакерський вигляд, коли Кру програмує» (меню й налаштування): вмикає або вимикає режим."""
+        if self.settings.hacker_on_code != on:
+            self.settings.hacker_on_code = on
+            self.settings.save()
+        if self.act_hacker_code.isChecked() != on:
+            self.act_hacker_code.setChecked(on)
+        self.apply_theme()  # вимкнули посеред програмування — одразу повертаємось до основної теми
+
     def set_show_thinking(self, show: bool) -> None:
         """Вмикач «Показувати хід думок»: міркування моделі — приглушеним блоком у стрічці."""
         if self.settings.show_thinking != show:
@@ -602,7 +623,7 @@ class RobotWindow(QWidget):
         s.auto_files = dlg.auto_files.isChecked()
         s.font_size = dlg.font_px.value()
         s.theme = dlg.theme.currentData()
-        self.apply_theme()
+        self.set_hacker_on_code(dlg.hacker_code.isChecked())  # застосовує тему
         s.voice_reply = dlg.voice_reply.currentData()
         s.voice_volume = dlg.voice_volume.value()
         restart_wake = dlg.wake_sensitivity.currentData() != s.wake_sensitivity and \
@@ -637,10 +658,11 @@ class RobotWindow(QWidget):
         self.panel.set_context(used, maximum)
 
     def apply_theme(self) -> None:
-        """light / dark / hacker — як вибрано; auto — світла, а хакерський вигляд лише поки агент програмує (і трохи
-        після). Темна — звичайна темна тема: Кру лишається таким, як є, код у стрічці, без «терміналу»."""
+        """Основа — світла чи темна (як обрано). Хакерський вигляд — коли обрана «хакерська» або (якщо не вимкнено)
+        поки агент програмує і ще трохи після; тоді тема повертається до основної. Темна — звичайна темна тема:
+        Кру лишається таким, як є, код у стрічці, без «терміналу»."""
         theme = self.settings.theme
-        hacker = theme == "hacker" or (theme == "auto" and self._coding_look)
+        hacker = theme == "hacker" or (self.settings.hacker_on_code and self._coding_look)
         look = "hacker" if hacker else ("dark" if theme == "dark" else "light")
         if self.panel.theme != look:
             self.panel.set_theme(look)
