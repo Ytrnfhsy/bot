@@ -288,6 +288,7 @@ class Agent:
         self.config = config
         config.ensure_dirs()
         self.llm = llm or create_llm(config)
+        self._default_model = config.model  # типова (KRU_MODEL): куди повертатись, якщо обраної вже нема
         if (saved := self._saved_model()) and llm is None:  # модель, обрана в клієнті, переживає перезапуск
             config.model = self.llm.model = saved
         self.storage = storage or Storage(config.db_path)
@@ -358,6 +359,30 @@ class Agent:
         eye = "бачить зображення" if self.vision else "лише текст"
         return f"✅ Модель: {target} ({eye}). Нові відповіді — вже від неї."
 
+    def _use_model(self, model: str) -> None:
+        """Далі говоримо з цією моделлю; усе, що залежало від попередньої (контекст, зір, індикатор), скидаємо."""
+        self.llm.model = self.config.model = model
+        self._ctx_size = None
+        self._ctx_by_session.clear()
+        self._vision_checked = float("-inf")
+
+    async def reconcile_model(self) -> None:
+        """Обрана (збережена) модель могла зникнути зі списку router: прибрали файл, змінили пресет. Запити до
+        неіснуючої моделі падають, тож переходимо на типову, а якщо й її нема — на ту, що вже в пам'яті, чи першу."""
+        try:
+            info = await self.available_models()
+        except Exception:  # noqa: BLE001 — сервер моделей ще не піднявся: перевіримо при наступному підключенні
+            return
+        models = info.get("models") or []
+        ids = [m["id"] for m in models]
+        if not info.get("router") or not ids or self.llm.model in ids:
+            return
+        loaded = next((m["id"] for m in models if m.get("status") == "loaded"), None)
+        target = self._default_model if self._default_model in ids else (loaded or ids[0])
+        log.warning("Моделі %s немає у списку llama-server (є: %s) — перемикаюсь на %s",
+                    self.llm.model, ", ".join(ids), target)
+        self._use_model(target)
+
     async def switch_model(self, model: str, on_state: Any = None) -> None:
         """Перемкнутись на іншу модель (router llama-server сам вивантажить стару й завантажить нову).
         Скидає все, що залежить від моделі: розмір контексту, зір, індикатор заповнення."""
@@ -367,10 +392,7 @@ class Agent:
         loader = getattr(self.llm, "load_model", None)
         if loader:
             await loader(model, on_state)
-        self.llm.model = self.config.model = model
-        self._ctx_size = None
-        self._ctx_by_session.clear()
-        self._vision_checked = float("-inf")
+        self._use_model(model)
         await self.ensure_context()
         try:
             self._model_file.write_text(model + "\n", encoding="utf-8")

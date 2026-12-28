@@ -233,3 +233,38 @@ def test_loading_already_loaded_model_is_not_an_error(monkeypatch):
         assert router.loads == []
 
     asyncio.run(run())
+
+
+def test_reconcile_falls_back_when_saved_model_left_the_router_list(cfg):
+    """У model.txt збережено qwen4, а router його більше не знає: Кру повертається на типову модель."""
+    (cfg.data_dir / "model.txt").write_text("qwen4-35b-a3b\n")
+
+    class OneModel(FakeRouter):
+        def __init__(self):
+            super().__init__()
+            self.status = {"qwen3.6-35b-a3b": "unloaded"}  # Qwen4 з пресету зникла
+
+    async def run():
+        router = OneModel()
+        agent = Agent(cfg, llm=None)
+        agent.llm._client = httpx.AsyncClient(transport=httpx.MockTransport(router))
+        assert agent.llm.model == "qwen4-35b-a3b"  # збережена
+        await agent.reconcile_model()
+        assert agent.llm.model == cfg.model == "qwen3.6-35b-a3b" and agent._ctx_size is None
+        await agent.reconcile_model()  # ще раз — нічого не міняє
+        assert agent.llm.model == "qwen3.6-35b-a3b"
+
+    asyncio.run(run())
+
+
+def test_reconcile_leaves_single_model_server_alone(cfg):
+    """Звичайний llama-server без router: назва моделі в запиті ні на що не впливає — нічого не чіпаємо."""
+    router = FakeRouter(router=False)
+
+    async def run():
+        agent = Agent(cfg, llm=_client(router))
+        agent.llm.model = "my-own-name"
+        await agent.reconcile_model()
+        assert agent.llm.model == "my-own-name"
+
+    asyncio.run(run())

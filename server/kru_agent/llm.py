@@ -106,7 +106,8 @@ class OllamaClient:
             names = await self.list_models()
         except Exception:  # noqa: BLE001
             names = []
-        return {"switchable": len(names) > 1, "models": [{"id": n, "status": "unloaded"} for n in names]}
+        return {"switchable": len(names) > 1, "router": False,
+                "models": [{"id": n, "status": "unloaded"} for n in names]}
 
     async def load_model(self, model: str, on_state: Any = None) -> None:
         """Ollama вантажить модель сама, коли її вперше попросять."""
@@ -255,7 +256,8 @@ class OpenAICompatClient:
                 state = "failed"
             models.append({"id": str(m["id"]), "status": state or "unloaded"})
         routed = bool(models) and all("status" in m for m in (items or []) if isinstance(m, dict))
-        return {"switchable": routed and len(models) > 1, "models": models or [{"id": self.model, "status": "loaded"}]}
+        return {"switchable": routed and len(models) > 1, "router": routed,
+                "models": models or [{"id": self.model, "status": "loaded"}]}
 
     async def load_model(self, model: str, on_state: Any = None, timeout: float = 900.0) -> None:
         """Router: POST /models/load і чекаємо, поки модель стане loaded (великі моделі вантажаться хвилину-дві).
