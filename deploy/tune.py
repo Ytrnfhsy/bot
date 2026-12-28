@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Підбір налаштувань Qwen3.6 під свою відеокарту: --n-cpu-moe, контекст, розмір пакета (ubatch).
 
+Типово налаштовується Qwen3.6; `--model qwen4` — Qwen4 (змінні N_CPU_MOE2 / CTX_SIZE2 / UBATCH2).
 Для кожного варіанта модель перезапускається, і вимірюється «крок агента»: прочитати ~4000 токенів
 (інструменти повертають багато тексту) і написати ~300. Найкращий варіант, що лишає запас VRAM,
 записується в deploy/qwen36/.env, після чого модель перезапускається з ним (deploy/model.sh start).
 
   deploy/tune.sh                         — типово: контекст 64K і 128K, ubatch 512 і 1024
   deploy/tune.sh --ctx 65536,98304,131072 --ubatch 512,1024,2048
+  deploy/tune.sh --model qwen4           — те саме для Qwen4-35B-A3B (друга модель у меню «Модель»)
   deploy/tune.sh --dry-run               — лише показати план
 
 Лише стандартна бібліотека Python. Триває 10–30 хв (модель щоразу завантажується заново).
@@ -36,6 +38,28 @@ ALIAS = "qwen3.6-35b-a3b"  # id основної моделі в пресеті 
 PROMPT_TOKENS = 4000  # скільки читає агент за крок (результати інструментів, історія)
 GEN_TOKENS = 300  # скільки пише
 OOM_MARKERS = ("out of memory", "failed to allocate", "cudamalloc failed", "unable to allocate", "error loading model")
+
+
+@dataclass(frozen=True)
+class Profile:
+    """Яку модель налаштовуємо: її id у пресеті router і змінні compose (у моделі 2 — із суфіксом 2)."""
+
+    key: str
+    alias: str
+    ncm_var: str
+    ctx_var: str
+    ubatch_var: str
+    mmproj_glob: str  # як шукати файл зору в MODEL_DIR (без нього — менше VRAM зайнято, start нижчий)
+    start: int  # з якого --n-cpu-moe почати без зору
+    start_vision: int  # і з зором
+    title: str
+
+
+PROFILES = {
+    "qwen3.6": Profile("qwen3.6", ALIAS, "N_CPU_MOE", "CTX_SIZE", "UBATCH", "mmproj-Qwen3.6*.gguf", 26, 30, "Qwen3.6"),
+    "qwen4": Profile("qwen4", "qwen4-35b-a3b", "N_CPU_MOE2", "CTX_SIZE2", "UBATCH2", "mmproj-Qwen4*.gguf", 30, 32,
+                     "Qwen4"),
+}
 
 
 @dataclass
@@ -71,8 +95,9 @@ HEADER = f"{'ктх':>6} {'ubatch':>6} {'n-cpu':>5} {'читання':>8} {'ге
 class Runner:
     """Запускає модель із заданими налаштуваннями й міряє швидкість (реальний docker/GPU)."""
 
-    def __init__(self, timeout: int = 600) -> None:
+    def __init__(self, timeout: int = 600, profile: Profile = PROFILES["qwen3.6"]) -> None:
         self.timeout = timeout
+        self.profile = profile
 
     def _compose(self, *args: str, env: dict[str, str] | None = None) -> None:
         subprocess.run(["docker", "compose", "-f", str(COMPOSE), *args], check=True,
@@ -108,14 +133,15 @@ class Runner:
     def _model_state(self) -> str:
         """llama-server у режимі router: стан основної моделі (loaded / loading / unloaded / failed)."""
         for m in self._http("/models", timeout=5).get("data", []):
-            if m.get("id") == ALIAS:
+            if m.get("id") == self.profile.alias:
                 st = m.get("status") or {}
                 return "failed" if st.get("failed") else str(st.get("value", ""))
         return ""
 
     def start(self, t: Trial) -> str:
         """'' — запустилась; інакше причина невдачі."""
-        env = {"N_CPU_MOE": str(t.ncm), "CTX_SIZE": str(t.ctx), "UBATCH": str(t.ubatch)}
+        pr = self.profile
+        env = {pr.ncm_var: str(t.ncm), pr.ctx_var: str(t.ctx), pr.ubatch_var: str(t.ubatch)}
         self._compose("up", "-d", "--force-recreate", "qwen36", env=env)
         loading = False
         deadline = time.time() + self.timeout
@@ -127,7 +153,7 @@ class Runner:
             try:
                 if not loading:
                     self._http("/models", timeout=5)  # router піднявся → просимо завантажити основну модель
-                    self._http("/models/load", {"model": ALIAS}, timeout=30)
+                    self._http("/models/load", {"model": self.profile.alias}, timeout=30)
                     loading = True
                 state = self._model_state()
                 if state == "loaded":
@@ -142,9 +168,9 @@ class Runner:
 
     def bench(self, t: Trial) -> None:
         filler = ("The agent reads tool results, web pages and files, then writes a clear answer. " * 600)
-        self._http("/completion", {"model": ALIAS, "prompt": "Hello", "n_predict": 8, "cache_prompt": False})  # прогрів
+        self._http("/completion", {"model": self.profile.alias, "prompt": "Hello", "n_predict": 8, "cache_prompt": False})  # прогрів
         res = self._http("/completion", {
-            "model": ALIAS, "prompt": filler[: PROMPT_TOKENS * 4] + "\nSummarize the text above in detail:",
+            "model": self.profile.alias, "prompt": filler[: PROMPT_TOKENS * 4] + "\nSummarize the text above in detail:",
             "n_predict": GEN_TOKENS, "cache_prompt": False, "temperature": 0.6, "ignore_eos": True,
         })
         timings = res.get("timings") or {}
@@ -227,21 +253,25 @@ def tune(runner, ctxs: list[int], ubatches: list[int], start_ncm: int, headroom_
 
 
 # ---------------- застосування ----------------
-def write_env(best: Trial, path: Path = ENV_FILE) -> None:
+def write_env(best: Trial, path: Path = ENV_FILE, profile: Profile = PROFILES["qwen3.6"]) -> None:
+    """Записує підібране в .env, не чіпаючи решти (і налаштувань іншої моделі)."""
+    ours = {profile.ncm_var, profile.ctx_var, profile.ubatch_var}
+    tag = f"[{profile.key}]"
     keep = []
     if path.is_file():
         keep = [ln for ln in path.read_text().splitlines()
-                if ln.split("=", 1)[0].strip() not in {"N_CPU_MOE", "CTX_SIZE", "UBATCH"}]
+                if ln.split("=", 1)[0].strip() not in ours and not (ln.startswith("# підібрано") and tag in ln)]
     lines = keep + [
-        f"# підібрано deploy/tune.sh {time.strftime('%Y-%m-%d %H:%M')}: "
+        f"# підібрано deploy/tune.sh {tag} {time.strftime('%Y-%m-%d %H:%M')}: "
         f"читання {best.pp:.0f} т/с, генерація {best.tg:.1f} т/с, вільно {best.free_mb} МБ VRAM",
-        f"N_CPU_MOE={best.ncm}", f"CTX_SIZE={best.ctx}", f"UBATCH={best.ubatch}",
+        f"{profile.ncm_var}={best.ncm}", f"{profile.ctx_var}={best.ctx}", f"{profile.ubatch_var}={best.ubatch}",
     ]
     path.write_text("\n".join(lines) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Підбір --n-cpu-moe / контексту / ubatch для Qwen3.6")
+    ap = argparse.ArgumentParser(description="Підбір --n-cpu-moe / контексту / ubatch для Qwen3.6 або Qwen4")
+    ap.add_argument("--model", choices=sorted(PROFILES), default="qwen3.6", help="яку модель налаштовувати")
     ap.add_argument("--ctx", default="65536,131072", help="контексти через кому (токени)")
     ap.add_argument("--ubatch", default="512,1024", help="розміри пакета через кому")
     ap.add_argument("--headroom", type=int, default=700, help="скільки МБ VRAM лишити вільними (картинки, піки)")
@@ -252,10 +282,11 @@ def main(argv: list[str] | None = None) -> int:
 
     ctxs = [int(x) for x in args.ctx.split(",") if x.strip()]
     ubatches = [int(x) for x in args.ubatch.split(",") if x.strip()]
+    pr = PROFILES[args.model]
     model_dir = Path(os.environ.get("MODEL_DIR", HERE.parent))
-    vision = (model_dir / os.environ.get("MMPROJ_FILE", "mmproj-Qwen3.6-35B-A3B-F16.gguf")).is_file()
-    start = args.start or (30 if vision else 26)
-    print(f"Зір: {'увімкнено' if vision else 'вимкнено'} · контексти: {', '.join(f'{c // 1024}K' for c in ctxs)} · "
+    vision = any(model_dir.glob(pr.mmproj_glob))
+    start = args.start or (pr.start_vision if vision else pr.start)
+    print(f"{pr.title} · зір: {'увімкнено' if vision else 'вимкнено'} · контексти: {', '.join(f'{c // 1024}K' for c in ctxs)} · "
           f"ubatch: {', '.join(map(str, ubatches))} · запас VRAM: {args.headroom} МБ · старт n-cpu-moe {start}")
     if args.dry_run:
         return 0
@@ -268,17 +299,18 @@ def main(argv: list[str] | None = None) -> int:
         lines.append(line)
 
     print("Модель перезапускатиметься кілька разів — агент тим часом не відповідатиме.\n" + HEADER)
-    best, _ = tune(Runner(), ctxs, ubatches, start, args.headroom, log)
+    best, _ = tune(Runner(profile=pr), ctxs, ubatches, start, args.headroom, log)
     if best is None:
         print("\n✗ Жоден варіант не вмістився. Спробуй більший --start або менший контекст.")
         return 1
     summary = (f"\n✓ Найкраще: контекст {best.ctx // 1024}K, ubatch {best.ubatch}, --n-cpu-moe {best.ncm} — "
                f"крок агента ~{best.step_s:.1f} с (читання {best.pp:.0f} т/с, генерація {best.tg:.1f} т/с)")
     log(summary)
-    REPORT.write_text("\n".join(lines) + "\n")
+    REPORT.with_name(f"tune-report-{pr.key}.txt" if pr.key != "qwen3.6" else REPORT.name).write_text(
+        "\n".join(lines) + "\n")
     if args.no_apply:
         return 0
-    write_env(best)
+    write_env(best, profile=pr)
     print(f"Записано в {ENV_FILE}. Перезапускаю модель з цими налаштуваннями…")
     return subprocess.call([str(HERE / "model.sh"), "start"])
 
