@@ -60,6 +60,8 @@ STYLE = """
 #card { background: rgba(250, 252, 255, 245); border: 1px solid #C9D6E8; border-radius: 18px; }
 QLabel#status { color: #5B6B82; font-size: 11px; }
 QLabel#activity { color: #7A5AF8; font-size: 11px; }
+QLabel#dropzone { background: rgba(122, 90, 248, 38); border: 2px dashed #7A5AF8; border-radius: 18px;
+    color: #7A5AF8; font-size: 15px; font-weight: 600; }
 QLabel#plan { color: #2B2F3A; background: #F4F1FF; border: 1px solid #DDD3FF; border-radius: 8px;
     padding: 6px 8px; font-size: 11px; }
 QTextBrowser { background: #FAFCFF; border: none; color: #1D2740; font-size: 13px; }
@@ -119,7 +121,18 @@ HACKER_COLORS = {
     "#FFF6E9": "#171204", "#FFC98A": "#8A6A1E", "#B35C00": "#FFB347", "#3A2A10": "#FFE2A8",
     "#FFFBF4": "#0E0B04", "#FFE0B8": "#5A4515", "#FFE1E1": "#2A0A0A", "#C92A2A": "#FF5C5C",
     "#FDE7F0": "#1A0A12", "#FBD3E3": "#2A1020", "#FFF1D6": "#1F1605", "#FFE4B0": "#2E220A",
-    "#A35F00": "#FFB347", "#DDF7E8": "#0F2A18",
+    "#A35F00": "#FFB347", "#DDF7E8": "#0F2A18", "rgba(122, 90, 248, 38)": "rgba(57, 255, 20, 28)",
+}
+DARK_COLORS = {
+    "rgba(250, 252, 255, 245)": "rgba(27, 31, 42, 245)",
+    "#1D2740": "#E3E8F2", "#C9D6E8": "#343C50", "#5B6B82": "#9AA7BD", "#FAFCFF": "#1B1F2A",
+    "#FFFFFF": "#222838", "#E7EEF8": "#2A3144", "#D5E2F2": "#38425A", "#9FB3CF": "#5A6C8C",
+    "#F4F1FF": "#252238", "#DDD3FF": "#443C6B", "#2B2F3A": "#D9DCEC", "#7A5AF8": "#9D85FF",
+    "#EEF3FA": "#2A3144", "#DCEFFD": "#22344A", "#EEF6FF": "#1F2C3E", "#B9DBF5": "#3A5573",
+    "#1D3A57": "#BFD8F0", "#FFF6E9": "#2E2518", "#FFC98A": "#7A5A2E", "#B35C00": "#FFB347",
+    "#3A2A10": "#FFE2A8", "#FFFBF4": "#262017", "#FFE0B8": "#5A4520", "#FFE1E1": "#3A1E22",
+    "#C92A2A": "#FF7B7B", "#FDE7F0": "#33202B", "#FBD3E3": "#4A2A3C", "#FFF1D6": "#2E2616",
+    "#FFE4B0": "#4A3A1A", "#A35F00": "#FFB347", "#DDF7E8": "#1E3A2B",
 }
 HACKER_EXTRA = """
 QTextBrowser, QPlainTextEdit, QLineEdit, QListWidget#history { font-family: "JetBrains Mono", "Fira Code",
@@ -138,17 +151,21 @@ QPlainTextEdit#terminalView { background: #000000; color: #33FF77; border: none;
 
 
 def themed(style: str, theme: str) -> str:
-    if theme != "hacker":
+    """Світлий стиль → стиль теми: "dark" — звичайна темна, "hacker" — чорна із зеленим моноширинним текстом."""
+    table = {"hacker": HACKER_COLORS, "dark": DARK_COLORS}.get(theme)
+    if table is None:
         return style
-    for light, dark in HACKER_COLORS.items():
-        style = style.replace(light, dark)
-    return style + HACKER_EXTRA
+    for light, new in table.items():
+        style = style.replace(light, new)
+    return style + (HACKER_EXTRA if theme == "hacker" else "")
 
 
 CARD_FILL = QColor(250, 252, 255, 245)
 CARD_BORDER = QColor("#C9D6E8")
 HACKER_FILL = QColor(4, 8, 6, 245)
 HACKER_BORDER = QColor("#1E5A32")
+DARK_FILL = QColor(27, 31, 42, 245)
+DARK_BORDER = QColor("#343C50")
 ICON_COLOR = QColor("#5B6B82")
 
 
@@ -257,9 +274,34 @@ class SearchBox(QLineEdit):
         super().keyPressEvent(e)
 
 
+def dropped_files(md) -> list[str]:
+    """Локальні файли з перетягнутого (URL file://…); порожньо — це не файли."""
+    return [u.toLocalFile() for u in md.urls() if u.isLocalFile()] if md.hasUrls() else []
+
+
 class InputBox(QPlainTextEdit):
     submitted = Signal()
     image_pasted = Signal(str)  # шлях до тимчасового PNG
+    files_dropped = Signal(list)  # файли, перетягнуті в поле: передаємо агенту, а не вставляємо шлях текстом
+
+    def dragEnterEvent(self, e) -> None:  # noqa: N802
+        if dropped_files(e.mimeData()):
+            e.acceptProposedAction()
+        else:
+            super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e) -> None:  # noqa: N802
+        if dropped_files(e.mimeData()):
+            e.acceptProposedAction()
+        else:
+            super().dragMoveEvent(e)
+
+    def dropEvent(self, e) -> None:  # noqa: N802
+        if files := dropped_files(e.mimeData()):
+            self.files_dropped.emit(files)
+            e.acceptProposedAction()
+        else:
+            super().dropEvent(e)
 
     def canInsertFromMimeData(self, source) -> bool:
         return source.hasImage() or super().canInsertFromMimeData(source)
@@ -289,6 +331,8 @@ class ChatPanel(QWidget):
     task_submitted = Signal(str)
     height_changed = Signal()  # вміст змінив висоту — панель треба перепозиціонувати біля персонажа
     image_pasted = Signal(str)
+    files_dropped = Signal(list)  # файли, перетягнуті на вікно чату (локальні шляхи)
+    text_dropped = Signal(str)  # перетягнуте посилання чи виділений текст
     cancel_requested = Signal()
     history_open = Signal(str)
     history_export = Signal(str)
@@ -346,9 +390,12 @@ class ChatPanel(QWidget):
         head = QHBoxLayout()
         self.status = QLabel("● не підключено", objectName="status")
         self.status.setWordWrap(True)
-        head.addWidget(self.status, 1)
         self.gauge = ContextGauge()  # заповнення контексту моделі (з'являється після першого кроку)
-        head.addWidget(self.gauge, 0, Qt.AlignmentFlag.AlignVCenter)
+        left = QVBoxLayout()  # статус і під ним індикатор: статус не стискається до трьох рядків
+        left.setSpacing(3)
+        left.addWidget(self.status)
+        left.addWidget(self.gauge, 0, Qt.AlignmentFlag.AlignLeft)
+        head.addLayout(left, 1)
         self.btn_new = QPushButton(objectName="flat", toolTip="Новий чат (Ctrl+N) — поточний уже збережено")
         self.btn_new.clicked.connect(self.new_chat_requested)
         self.btn_chats = QPushButton(objectName="flat", toolTip="Усі чати")
@@ -513,7 +560,15 @@ class ChatPanel(QWidget):
         self.input.setFixedHeight(64)
         self.input.submitted.connect(self._submit)
         self.input.image_pasted.connect(self.image_pasted)
+        self.input.files_dropped.connect(self.files_dropped)
         row.addWidget(self.input, 1)
+        # перетягувати файли можна на все вікно чату (не лише на робота): підказка «відпусти» й обробка drop
+        self.setAcceptDrops(True)
+        self.dropzone = QLabel("📥  Відпусти — Кру отримає файл", self, objectName="dropzone")
+        self.dropzone.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.dropzone.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.dropzone.hide()
+        QTimer.singleShot(0, self._setup_drops)  # коли все вікно вже зібрано
         btns = QVBoxLayout()
         self.btn_send = QPushButton("➤", objectName="send", toolTip="Надіслати")
         self.btn_send.clicked.connect(self._submit)
@@ -670,9 +725,10 @@ class ChatPanel(QWidget):
         tip = self.width() - 2 if self._tail_side == "right" else 2
         inner = edge - 14 if self._tail_side == "right" else edge + 14
         poly = QPolygonF([QPointF(inner, y - 11), QPointF(tip, y + 2), QPointF(inner, y + 11)])
-        hacker = self.theme == "hacker"
-        p.setPen(QPen(HACKER_BORDER if hacker else CARD_BORDER, 1))
-        p.setBrush(HACKER_FILL if hacker else CARD_FILL)
+        border, fill = {"hacker": (HACKER_BORDER, HACKER_FILL), "dark": (DARK_BORDER, DARK_FILL)}.get(
+            self.theme, (CARD_BORDER, CARD_FILL))
+        p.setPen(QPen(border, 1))
+        p.setBrush(fill)
         p.drawPolygon(poly)
 
     def set_context(self, used: int, maximum: int) -> None:
@@ -1209,11 +1265,11 @@ class ChatPanel(QWidget):
     FEED_MIN = 120
     EDGE = 7  # px від краю картки, за які можна тягнути
 
-    theme = "light"  # light | hacker
+    theme = "light"  # light | dark | hacker
 
     def set_theme(self, theme: str) -> None:
-        """Світла або хакерська (темна, зелений моноширинний текст, термінал коду наживо)."""
-        self.theme = "hacker" if theme == "hacker" else "light"
+        """Світла, темна (звичайна) або хакерська (чорна, зелений моноширинний текст, термінал коду наживо)."""
+        self.theme = theme if theme in ("light", "dark", "hacker") else "light"
         self.terminal.enabled = self.theme == "hacker"
         if not self.terminal.enabled:
             self.terminal.hide()
@@ -1222,9 +1278,10 @@ class ChatPanel(QWidget):
         pal = self.view.palette()  # посилання в стрічці («Повторити», джерела): на чорному синій не видно
         if not hasattr(self, "_link_color"):
             self._link_color = pal.color(QPalette.ColorRole.Link)
-        pal.setColor(QPalette.ColorRole.Link, QColor("#66FF99") if self.terminal.enabled else self._link_color)
+        link = {"hacker": QColor("#66FF99"), "dark": QColor("#8DB8FF")}.get(self.theme, self._link_color)
+        pal.setColor(QPalette.ColorRole.Link, link)
         self.view.setPalette(pal)
-        self.gauge.dark = self.terminal.enabled
+        self.gauge.theme = self.theme
         self.gauge.update()
         self._restyle()
         self._md_cache = {}
@@ -1273,6 +1330,46 @@ class ChatPanel(QWidget):
         elif pos.y() >= r.height() - e:
             side += "b"
         return side
+
+    # ---------------- перетягування файлів на вікно чату ----------------
+    def _setup_drops(self) -> None:
+        """Drop приймає лише саме вікно й поле вводу: стрічка, термінал та інші віджети самі drop не беруть, тому
+        подія доходить до вікна (інакше, наприклад, стрічка ігнорувала б перетягнуте)."""
+        keep = {self.input, self.input.viewport(), self.dropzone}
+        for w in self.findChildren(QWidget):
+            if w not in keep:
+                w.setAcceptDrops(False)
+        self.input.setAcceptDrops(True)
+        self.input.viewport().setAcceptDrops(True)
+
+    def _show_dropzone(self, on: bool) -> None:
+        if on:
+            self.dropzone.setGeometry(self.card.geometry())
+            self.dropzone.raise_()
+        self.dropzone.setVisible(on)
+
+    def dragEnterEvent(self, e) -> None:  # noqa: N802
+        md = e.mimeData()
+        if md.hasUrls() or md.hasText():
+            self._show_dropzone(True)
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e) -> None:  # noqa: N802
+        e.acceptProposedAction()
+
+    def dragLeaveEvent(self, _e) -> None:  # noqa: N802
+        self._show_dropzone(False)
+
+    def dropEvent(self, e) -> None:  # noqa: N802
+        self._show_dropzone(False)
+        md = e.mimeData()
+        if files := dropped_files(md):
+            self.files_dropped.emit(files)
+        elif md.hasUrls():
+            self.text_dropped.emit(" ".join(u.toString() for u in md.urls()))
+        elif md.hasText():
+            self.text_dropped.emit(md.text())
+        e.acceptProposedAction()
 
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802
         from PySide6.QtCore import QEvent
@@ -1327,7 +1424,7 @@ class ChatPanel(QWidget):
 
     @property
     def USER_BUBBLE(self) -> str:  # noqa: N802 — фон твоїх повідомлень: їх видно й у довгому чаті
-        return "#0D2B17" if self.theme == "hacker" else "#DCEBFF"
+        return {"hacker": "#0D2B17", "dark": "#2A3A58"}.get(self.theme, "#DCEBFF")
 
     def _icon_html(self, kind: str) -> str:
         px = getattr(self.view, "icon_px", 15)
@@ -1361,6 +1458,9 @@ class ChatPanel(QWidget):
         doc.setMarkdown(md)
         full = doc.toHtml()
         body = full[full.find(">", full.find("<body")) + 1: full.rfind("</body>")]
+        link = {"hacker": "#66FF99", "dark": "#8DB8FF"}.get(self.theme)
+        if link:  # Qt вшиває колір посилань (#0000ff) у HTML — на темному фоні його не видно
+            body = body.replace("color:#0000ff", f"color:{link}")
         if cache:
             if len(self._md_cache) > 500:
                 self._md_cache.clear()

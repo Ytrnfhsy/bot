@@ -1029,6 +1029,95 @@ def run_selftest(app: QApplication, report_path: str) -> int:
 
     check("model_switch", model_switch_check)
 
+    def chat_drop_check():
+        """Перетягування на вікно чату: файли → files_dropped (і з поля вводу теж, а не шляхом у тексті),
+        посилання й текст → text_dropped; підказка «відпусти» з'являється й зникає; стрічка drop не перехоплює."""
+        from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+        from PySide6.QtGui import QDragEnterEvent, QDropEvent
+
+        pn = win.panel
+        pn._setup_drops()  # у роботі викликається після складання вікна
+        need(pn.acceptDrops() and pn.input.acceptDrops(), "вікно або поле вводу не приймають drop")
+        need(not pn.view.acceptDrops() and not pn.view.viewport().acceptDrops() and not pn.terminal.acceptDrops(),
+             "стрічка чи термінал перехоплюють drop")
+        files, texts = [], []
+        # справжні обробники (завантаження, показ панелі) на час перевірки відключаємо
+        pn.files_dropped.disconnect(win.upload_files)
+        pn.text_dropped.disconnect(win.on_text_dropped)
+        pn.files_dropped.connect(files.append)
+        pn.text_dropped.connect(texts.append)
+
+        def mime(*urls, text=None):
+            md = QMimeData()
+            if urls:
+                md.setUrls([QUrl(u) for u in urls])
+            if text:
+                md.setText(text)
+            return md
+
+        def drop(widget, md):
+            ev = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, md, Qt.MouseButton.LeftButton,
+                            Qt.KeyboardModifier.NoModifier)
+            widget.dropEvent(ev)
+            return ev
+
+        md = mime("file:///tmp/a.txt", "file:///tmp/b.png")
+        enter = QDragEnterEvent(QPoint(5, 5), Qt.DropAction.CopyAction, md, Qt.MouseButton.LeftButton,
+                                Qt.KeyboardModifier.NoModifier)
+        pn.dragEnterEvent(enter)
+        need(enter.isAccepted() and not pn.dropzone.isHidden(), "підказку «відпусти» не показано")
+        pn.dragLeaveEvent(None)
+        need(pn.dropzone.isHidden(), "підказка не зникла, коли вийшли з вікна")
+        pn.dragEnterEvent(enter)
+        drop(pn, md)
+        need(files == [["/tmp/a.txt", "/tmp/b.png"]] and pn.dropzone.isHidden(), f"drop на вікно: {files}")
+        drop(pn.input, mime("file:///tmp/c.pdf"))  # у поле вводу: файл завантажується, шлях текстом не вставляється
+        need(files[-1] == ["/tmp/c.pdf"] and pn.input.toPlainText() == "", f"drop у поле: {files}")
+        drop(pn, mime("https://example.com/page"))
+        need(texts == ["https://example.com/page"], f"посилання: {texts}")
+        drop(pn, mime(text="виділений текст"))
+        need(texts[-1] == "виділений текст", f"текст: {texts}")
+        pn.files_dropped.disconnect(files.append)
+        pn.text_dropped.disconnect(texts.append)
+        pn.files_dropped.connect(win.upload_files)
+        pn.text_dropped.connect(win.on_text_dropped)
+        return "ok"
+
+    check("chat_drop", chat_drop_check)
+
+    def dark_theme_check():
+        """Темна тема — окрема від хакерської: темний чат без зеленого й моноширинного шрифту, без «терміналу»;
+        Кру не чорніє; навіть коли агент програмує, тема лишається темною (а не хакерською)."""
+        theme = win.settings.theme
+        try:
+            win.settings.theme = "dark"
+            win.apply_theme()
+            css = win.panel.styleSheet()
+            need(win.panel.theme == "dark" and "rgba(27, 31, 42, 245)" in css, "темна тема не застосувалась")
+            need("#00FF66" not in css and "#39FF14" not in css and "JetBrains" not in css, "у темній темі — хакерські стилі")
+            need(not win.robot.hacker and not win.panel.terminal.enabled and win.panel.gauge.theme == "dark",
+                 "темна тема тягне за собою хакерське")
+            win.on_event({"type": "status", "state": "thinking", "step": 1})
+            win.on_event({"type": "tool_stream", "index": 0, "name": "run_python", "delta": '{"code": "print(1)'})
+            need(win.panel.theme == "dark" and not win.robot.hacker and not win.panel.terminal.isVisibleTo(win.panel),
+                 "під час програмування темна тема стала хакерською")
+            win.on_event({"type": "status", "state": "idle"})
+            win._coding_off.stop()
+            win._end_coding_look()
+            win.panel.grab()  # малюється без помилок
+            need(win.panel.USER_BUBBLE == "#2A3A58", win.panel.USER_BUBBLE)
+            win.settings.theme = "light"
+            win.apply_theme()
+            need(win.panel.theme == "light" and "rgba(250, 252, 255, 245)" in win.panel.styleSheet(), "назад до світлої")
+        finally:
+            win.settings.theme = theme
+            win._coding_off.stop()
+            win._coding_look = False
+            win.apply_theme()
+        return "ok"
+
+    check("dark_theme", dark_theme_check)
+
     def vad_check():
         """Детектор голосу: модель із пакета вантажиться; гул, шум і клацання — не мова; запис закінчується,
         щойно стих голос, хоч фон і гучний."""
