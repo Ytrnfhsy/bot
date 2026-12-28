@@ -97,7 +97,8 @@ class SettingsDialog(QDialog):
         for key, title in THEMES.items():
             self.theme.addItem(title, key)
         self.theme.setCurrentIndex(max(0, self.theme.findData(s.theme)))
-        self.theme.setToolTip("Хакерська: темний чат моноширинним шрифтом, код, який пише агент, — наживо в "
+        self.theme.setToolTip("Темна: звичайний темний вигляд чату, без зеленого й моноширинного шрифту.\n"
+                              "Хакерська: темний чат моноширинним шрифтом, код, який пише агент, — наживо в "
                               "«терміналі», а сам Кру чорний із символами, що падають, як у cmatrix")
         self.font_px.setToolTip("Шрифт стрічки чату й поля вводу. Швидко: Ctrl + колесо миші над чатом, Ctrl+= / Ctrl+− / Ctrl+0")
         self.tools = QCheckBox("Показувати дії агента (read_file, web_search…)")
@@ -241,7 +242,7 @@ TOOL_ACTIVITY = {
 THINK_VALUE = {"on": True, "off": False}  # auto → "auto" (сервер вирішує сам)
 THINK_MODES = {"auto": "авто — лише складні задачі (швидко)", "on": "завжди (розумніше, повільніше)",
                "off": "ніколи (найшвидше)"}
-THEMES = {"auto": "авто — темніє, коли Кру програмує", "light": "світла",
+THEMES = {"auto": "авто — темніє, коли Кру програмує", "light": "світла", "dark": "темна",
           "hacker": "хакерська — завжди темна, код наживо, Кру-матриця"}
 CODING_LINGER_MS = 8000  # стільки ще тримати хакерський вигляд після кінця задачі (дочитати вивід у терміналі)
 CODE_TOOLS = {"write_file", "edit_file", "run_python", "run_shell", "ssh_run"}
@@ -351,6 +352,8 @@ class RobotWindow(QWidget):
         self.panel.history_search.connect(lambda q: self.conn.send({"type": "chat_search", "query": q}))
         self.panel.new_chat_requested.connect(self.new_chat)
         self.panel.image_pasted.connect(lambda path: self.upload_files([path]))
+        self.panel.files_dropped.connect(self.upload_files)  # перетягнули на вікно чату — так само, як на робота
+        self.panel.text_dropped.connect(self.on_text_dropped)
         self.panel.cancel_requested.connect(self.cancel_task)
         self.panel.confirm_answered.connect(self.answer_confirm)
         self.panel.file_requested.connect(self.download_file)
@@ -634,12 +637,14 @@ class RobotWindow(QWidget):
         self.panel.set_context(used, maximum)
 
     def apply_theme(self) -> None:
-        """light / hacker — як вибрано; auto — хакерський вигляд лише поки агент програмує (і трохи після)."""
+        """light / dark / hacker — як вибрано; auto — світла, а хакерський вигляд лише поки агент програмує (і трохи
+        після). Темна — звичайна темна тема: Кру лишається таким, як є, код у стрічці, без «терміналу»."""
         theme = self.settings.theme
-        dark = theme == "hacker" or (theme == "auto" and self._coding_look)
-        if self.panel.theme != ("hacker" if dark else "light"):
-            self.panel.set_theme("hacker" if dark else "light")
-        self.robot.hacker = dark
+        hacker = theme == "hacker" or (theme == "auto" and self._coding_look)
+        look = "hacker" if hacker else ("dark" if theme == "dark" else "light")
+        if self.panel.theme != look:
+            self.panel.set_theme(look)
+        self.robot.hacker = hacker
         self.robot.update()
 
     def _coding_started(self) -> None:
