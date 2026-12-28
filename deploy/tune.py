@@ -57,7 +57,7 @@ class Profile:
 
 PROFILES = {
     "qwen3.6": Profile("qwen3.6", ALIAS, "N_CPU_MOE", "CTX_SIZE", "UBATCH", "mmproj-Qwen3.6*.gguf", 26, 30, "Qwen3.6"),
-    "qwen4": Profile("qwen4", "qwen4-35b-a3b", "N_CPU_MOE2", "CTX_SIZE2", "UBATCH2", "mmproj-Qwen4*.gguf", 30, 32,
+    "qwen4": Profile("qwen4", "qwen4-35b-a3b", "N_CPU_MOE2", "CTX_SIZE2", "UBATCH2", "mmproj-Qwen4*.gguf", 30, 34,
                      "Qwen4"),
 }
 
